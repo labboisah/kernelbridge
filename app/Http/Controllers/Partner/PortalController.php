@@ -221,12 +221,12 @@ class PortalController extends Controller
     {
         return Inertia::render('Partner/Subscriptions', [
             'subscriptions' => Subscription::whereIn('customer_id', $this->clients($request)->select('id'))
-                ->with(['customer:id,name,email', 'product:id,name,licensing_mode', 'plan:id,name', 'invoice:id,status,balance',
+                ->with(['customer:id,name,email', 'product:id,name,licensing_mode', 'plan:id,name',
                     'license:id,subscription_id,status', 'license.activationCodes:id,software_license_id,status,created_at'])
                 ->latest()->paginate(20, ['id', 'uuid', 'customer_id', 'product_id', 'plan_id', 'invoice_id', 'subscription_number', 'status', 'starts_at', 'ends_at'])
                 ->through(fn (Subscription $subscription) => [
                     'uuid' => $subscription->uuid,
-                    'customer' => ['name' => $subscription->customer->name],
+                    'customer' => ['name' => $subscription->customer->name, 'email' => $subscription->customer->email],
                     'product' => ['name' => $subscription->product->name],
                     'plan' => ['name' => $subscription->plan->name],
                     'subscription_number' => $subscription->subscription_number,
@@ -234,11 +234,8 @@ class PortalController extends Controller
                     'starts_at' => $subscription->starts_at?->toIso8601String(),
                     'ends_at' => $subscription->ends_at?->toIso8601String(),
                     'can_generate_activation_code' => in_array($subscription->status->value, ['active', 'grace'], true)
-                        && $subscription->invoice?->status->value === 'paid'
-                        && (float) $subscription->invoice->balance === 0.0
                         && $subscription->license?->status === 'active'
-                        && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true)
-                        && filled($subscription->customer->email),
+                        && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
                     'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) => $code->status === 'issued') ?? false,
                 ]),
         ]);
@@ -251,18 +248,12 @@ class PortalController extends Controller
         PartnerClientNotifications $notifications,
     ): RedirectResponse {
         $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
-        $subscription->load(['customer', 'product', 'invoice', 'license.activationCodes']);
+        $subscription->load(['customer', 'product', 'license.activationCodes']);
 
         if (! in_array($subscription->status->value, ['active', 'grace'], true)
-            || $subscription->invoice?->status->value !== 'paid'
-            || (float) $subscription->invoice->balance !== 0.0
             || $subscription->license?->status !== 'active'
             || ! in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true)) {
-            throw ValidationException::withMessages(['activation_code' => 'A paid, active subscription with a direct or hybrid license is required.']);
-        }
-
-        if (! filled($subscription->customer->email)) {
-            throw ValidationException::withMessages(['activation_code' => 'Add a client email address before sending an activation code.']);
+            throw ValidationException::withMessages(['activation_code' => 'An active subscription with an active direct or hybrid license is required.']);
         }
 
         $unusedCode = $subscription->license->activationCodes
@@ -278,12 +269,15 @@ class PortalController extends Controller
         );
 
         return back()
-            ->with('success', 'A fresh activation code was generated and emailed to the client. Any unused previous code was invalidated.')
+            ->with('success', filled($subscription->customer->email)
+                ? 'A fresh activation code was generated and emailed to the client. Any unused previous code was invalidated.'
+                : 'A fresh activation code was generated. No client email is available, so share the code securely. Any unused previous code was invalidated.')
             ->with('activation_code', [
                 'code' => $issued['code'],
                 'expires_at' => $issued['activation_code']->expires_at->toIso8601String(),
                 'customer' => $subscription->customer->name,
                 'product' => $subscription->product->name,
+                'emailed' => filled($subscription->customer->email),
             ]);
     }
 
@@ -303,28 +297,34 @@ class PortalController extends Controller
         ]);
 
         $subscriptions = Subscription::whereIn('customer_id', $clientIds)
+            ->whereIn('status', ['active', 'grace'])
             ->with([
                 'customer:id,name,email',
                 'product:id,name,licensing_mode',
-                'invoice:id,status,balance',
                 'license:id,subscription_id,status',
                 'license.activationCodes:id,software_license_id,status,created_at',
             ])
             ->latest()
             ->get(['id', 'uuid', 'customer_id', 'product_id', 'invoice_id', 'subscription_number', 'status'])
-            ->filter(fn (Subscription $subscription) => in_array($subscription->status->value, ['active', 'grace'], true)
-                && $subscription->invoice?->status->value === 'paid'
-                && (float) $subscription->invoice->balance === 0.0
-                && $subscription->license?->status === 'active'
-                && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true)
-                && filled($subscription->customer->email))
             ->map(fn (Subscription $subscription) => [
                 'uuid' => $subscription->uuid,
                 'subscription_number' => $subscription->subscription_number,
                 'customer' => $subscription->customer->name,
                 'product' => $subscription->product->name,
-                'has_issued_activation_code' => $subscription->license->activationCodes
-                    ->contains(fn (LicenseActivationCode $code) => $code->status === 'issued'),
+                'status' => $subscription->status->value,
+                'licensing_mode' => $subscription->product->licensing_mode,
+                'customer_has_email' => filled($subscription->customer->email),
+                'can_generate_activation_code' => $subscription->license?->status === 'active'
+                    && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
+                'unavailable_reason' => $subscription->license?->status !== 'active'
+                    ? 'An active license is not provisioned for this subscription.'
+                    : ($subscription->product->licensing_mode === 'legacy'
+                        ? 'This product uses a legacy license key rather than an installation code.'
+                        : ($subscription->product->licensing_mode === 'platform_account'
+                            ? 'Use the approved product platform-account flow to issue an installation code.'
+                            : null)),
+                'has_issued_activation_code' => $subscription->license?->activationCodes
+                    ->contains(fn (LicenseActivationCode $code) => $code->status === 'issued') ?? false,
             ])
             ->values();
 

@@ -318,4 +318,38 @@ class PartnerClientNotificationsTest extends TestCase
         $otherPartner = $this->partner();
         $this->actingAs($otherPartner)->post(route('partner.subscriptions.activation-code', $subscription->uuid))->assertNotFound();
     }
+
+    public function test_partner_can_generate_code_for_any_active_direct_subscription(): void
+    {
+        $partner = $this->partner();
+        [$client] = $this->registerClient($partner);
+        $plan = Plan::factory()->create(['price' => '10000.00']);
+        $plan->product->forceFill(['licensing_mode' => 'direct'])->save();
+        $this->actingAs($partner)->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'plan_uuid' => $plan->uuid,
+        ])->assertSessionHasNoErrors();
+
+        $subscription = $client->subscriptions()->sole();
+        $subscription->forceFill(['status' => 'active'])->save();
+        $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
+        $invoice = $subscription->invoice()->firstOrFail();
+        $this->assertSame('issued', $invoice->status->value);
+
+        $this->actingAs($partner)->get(route('partner.activation-codes'))
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('subscriptions', 1)
+                ->where('subscriptions.0.uuid', $subscription->uuid)
+                ->where('subscriptions.0.can_generate_activation_code', true));
+        $this->get(route('partner.subscriptions'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.can_generate_activation_code', true));
+
+        $this->from(route('partner.activation-codes'))
+            ->post(route('partner.subscriptions.activation-code', $subscription->uuid))
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('activation_code.code');
+
+        $code = LicenseActivationCode::query()->where('software_license_id', $license->id)->sole();
+        $this->assertTrue(password_verify(session('activation_code.code'), $code->code_hash));
+    }
 }
