@@ -27,7 +27,6 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Lead;
 use App\Models\LicenseActivationCode;
-use App\Models\LicensePlatformAccountLink;
 use App\Models\PartnerApplication;
 use App\Models\PartnerCommission;
 use App\Models\PartnerNetworkCommission;
@@ -229,7 +228,6 @@ class PortalController extends Controller
                 'plan:id,name',
                 'license:id,subscription_id,status,metadata',
                 'license.activationCodes:id,software_license_id,license_platform_account_link_id,bound_installation_uuid,status,expires_at,created_at',
-                'license.platformAccountLinks:id,uuid,software_license_id,product_id,business_uuid,status',
                 'planChangeOrders' => fn ($query) => $query->where('status', 'pending')
                     ->whereHas('invoice', fn ($invoice) => $invoice->whereNotIn('status', ['cancelled', 'refunded']))
                     ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency'),
@@ -244,7 +242,7 @@ class PortalController extends Controller
             ->groupBy('product_id');
 
         return Inertia::render('Partner/Subscriptions', [
-            'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct, $request): array {
+            'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct, $request, $licenses): array {
                 $pendingPlanChange = $subscription->planChangeOrders->first();
 
                 return [
@@ -257,31 +255,16 @@ class PortalController extends Controller
                     'billing_cycle' => $subscription->billing_cycle->value,
                     'starts_at' => $subscription->starts_at?->toIso8601String(),
                     'ends_at' => $subscription->ends_at?->toIso8601String(),
-                    'customer_portal_url' => route('portal.licenses.index'),
                     'can_generate_activation_code' => in_array($subscription->status->value, ['active', 'grace'], true)
                         && $subscription->license?->status === 'active'
                         && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
                     'can_email_activation_key' => in_array($subscription->status->value, ['active', 'grace'], true)
                         && $subscription->license?->status === 'active'
-                        && $subscription->product->licensing_mode === 'legacy'
+                        && in_array($subscription->product->licensing_mode, ['legacy', 'platform_account', 'hybrid'], true)
                         && $licenses->key($subscription->license) !== null,
                     'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) =>
                         $code->license_platform_account_link_id === null
                         && $code->status === 'issued') ?? false,
-                    'platform_account_links' => $subscription->license?->platformAccountLinks
-                        ->map(fn (LicensePlatformAccountLink $link) => [
-                            'uuid' => $link->uuid,
-                            'business_uuid' => $link->business_uuid,
-                            'status' => $link->status,
-                            'can_generate_activation_code' => in_array($subscription->status->value, ['active', 'grace'], true)
-                                && $subscription->license?->status === 'active'
-                                && $link->status === 'approved'
-                                && in_array($subscription->product->licensing_mode, ['platform_account', 'hybrid'], true),
-                            'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) =>
-                                $code->license_platform_account_link_id === $link->id
-                                && $code->bound_installation_uuid === null
-                                && $code->status === 'issued') ?? false,
-                        ])->values() ?? collect(),
                     'can_change_plan' => $subscription->status->value === 'active'
                         && $request->user()->can('partner.subscription.create')
                         && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
@@ -350,25 +333,29 @@ class PortalController extends Controller
         }
 
         $validated = $request->validate([
-            'platform_account_link_uuid' => ['sometimes', 'nullable', 'uuid'],
+            'code_type' => ['sometimes', 'in:activation,installation'],
         ]);
-        $platformLinkUuid = $validated['platform_account_link_uuid'] ?? null;
         $licensingMode = $subscription->product->licensing_mode;
+        $codeType = $validated['code_type'] ?? (in_array($licensingMode, ['legacy', 'platform_account'], true) ? 'activation' : 'installation');
 
-        if ($licensingMode === 'legacy') {
+        if ($codeType === 'activation') {
+            if (! in_array($licensingMode, ['legacy', 'platform_account', 'hybrid'], true)) {
+                throw ValidationException::withMessages(['code_type' => 'This product does not use a reusable activation key.']);
+            }
             $licenseKey = $licenses->key($subscription->license);
             if ($licenseKey === null) {
                 throw ValidationException::withMessages(['activation_code' => 'The activation key is unavailable for this license.']);
             }
 
-            $notifications->licenseActivationKey($subscription, $licenseKey);
+            $platformActivation = in_array($licensingMode, ['platform_account', 'hybrid'], true);
+            $notifications->licenseActivationKey($subscription, $licenseKey, $platformActivation);
 
             return back()
                 ->with('success', filled($subscription->customer->email)
-                    ? 'The activation key was emailed to the client.'
-                    : 'No client email is available; share the activation key securely.')
+                    ? ($platformActivation ? 'The product-platform activation code was emailed to the client.' : 'The activation key was emailed to the client.')
+                    : ($platformActivation ? 'No client email is available; share the product-platform activation code securely.' : 'No client email is available; share the activation key securely.'))
                 ->with('activation_code', [
-                    'type' => 'legacy',
+                    'type' => 'activation_key',
                     'code' => $licenseKey,
                     'expires_at' => null,
                     'customer' => $subscription->customer->name,
@@ -377,60 +364,27 @@ class PortalController extends Controller
                 ]);
         }
 
-        if (! in_array($licensingMode, ['direct', 'hybrid', 'platform_account'], true)) {
-            throw ValidationException::withMessages(['activation_code' => 'This product has no supported activation-code flow.']);
-        }
-
-        $platformLink = null;
-        if ($platformLinkUuid !== null) {
-            if (! in_array($licensingMode, ['platform_account', 'hybrid'], true)) {
-                throw ValidationException::withMessages(['platform_account_link_uuid' => 'This product does not use platform-account activation.']);
-            }
-            $platformLink = $subscription->license->platformAccountLinks()
-                ->where('uuid', $platformLinkUuid)
-                ->where('status', 'approved')
-                ->first();
-            if (! $platformLink) {
-                throw ValidationException::withMessages(['platform_account_link_uuid' => 'An approved platform-account link for this license is required.']);
-            }
-        } elseif ($licensingMode === 'platform_account') {
-            throw ValidationException::withMessages(['platform_account_link_uuid' => 'Select an approved platform-account link before issuing an activation code.']);
+        if (! in_array($licensingMode, ['direct', 'hybrid'], true)) {
+            throw ValidationException::withMessages(['code_type' => 'This product does not use installation codes.']);
         }
 
         $unusedCodes = $subscription->license->activationCodes()->where('status', 'issued');
-        if ($platformLink) {
-            $unusedCodes->where('license_platform_account_link_id', $platformLink->id)
-                ->whereNull('bound_installation_uuid');
-        } else {
-            $unusedCodes->whereNull('license_platform_account_link_id');
-        }
+        $unusedCodes->whereNull('license_platform_account_link_id');
         $unusedCode = $unusedCodes->latest('created_at')->first();
-        $issued = $activation->issueCode(
-            $subscription->license,
-            $request->user(),
-            $unusedCode?->uuid,
-            platformLink: $platformLink,
-            allowUnboundPlatformEnrollment: $platformLink !== null,
-        );
-        $isPlatformActivation = $platformLink !== null;
-        $notifications->activationCode($subscription, $issued['code'], $issued['activation_code']->expires_at, $unusedCode !== null, $isPlatformActivation);
+        $issued = $activation->issueCode($subscription->license, $request->user(), $unusedCode?->uuid);
+        $notifications->activationCode($subscription, $issued['code'], $issued['activation_code']->expires_at, $unusedCode !== null);
 
         return back()
             ->with('success', filled($subscription->customer->email)
-                ? ($isPlatformActivation
-                    ? 'A platform-account activation code was generated and emailed to the client. Any unused previous code for this account was invalidated.'
-                    : 'A fresh installation code was generated and emailed to the client. Any unused previous code was invalidated.')
-                : ($isPlatformActivation
-                    ? 'A platform-account activation code was generated. No client email is available, so share it securely. Any unused previous code for this account was invalidated.'
-                    : 'A fresh installation code was generated. No client email is available, so share it securely. Any unused previous code was invalidated.'))
+                ? 'A fresh installation code was generated and emailed to the client. Any unused previous code was invalidated.'
+                : 'A fresh installation code was generated. No client email is available, so share it securely. Any unused previous code was invalidated.')
             ->with('activation_code', [
-                'type' => $isPlatformActivation ? 'platform_account' : 'installation',
+                'type' => 'installation',
                 'code' => $issued['code'],
                 'expires_at' => $issued['activation_code']->expires_at->toIso8601String(),
                 'customer' => $subscription->customer->name,
                 'product' => $subscription->product->name,
                 'emailed' => filled($subscription->customer->email),
-                'business_uuid' => $platformLink?->business_uuid,
             ]);
     }
 
@@ -456,7 +410,6 @@ class PortalController extends Controller
                 'product:id,name,licensing_mode',
                 'license:id,subscription_id,status,metadata',
                 'license.activationCodes:id,software_license_id,license_platform_account_link_id,bound_installation_uuid,status,expires_at,created_at',
-                'license.platformAccountLinks:id,uuid,software_license_id,product_id,business_uuid,status',
             ])
             ->latest()
             ->get(['id', 'uuid', 'customer_id', 'product_id', 'invoice_id', 'subscription_number', 'status'])
@@ -468,33 +421,20 @@ class PortalController extends Controller
                 'status' => $subscription->status->value,
                 'licensing_mode' => $subscription->product->licensing_mode,
                 'customer_has_email' => filled($subscription->customer->email),
-                'customer_portal_url' => route('portal.licenses.index'),
                 'can_generate_activation_code' => $subscription->license?->status === 'active'
                     && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
                 'can_email_activation_key' => $subscription->license?->status === 'active'
-                    && $subscription->product->licensing_mode === 'legacy'
+                    && in_array($subscription->product->licensing_mode, ['legacy', 'platform_account', 'hybrid'], true)
                     && $licenses->key($subscription->license) !== null,
                 'unavailable_reason' => $subscription->license?->status !== 'active'
                     ? 'An active license is not provisioned for this subscription.'
-                    : ($subscription->product->licensing_mode === 'legacy'
-                        ? 'The reusable activation key is unavailable for this license.'
+                    : (in_array($subscription->product->licensing_mode, ['legacy', 'platform_account', 'hybrid'], true)
+                        && $licenses->key($subscription->license) === null
+                        ? 'The activation key is unavailable for this license.'
                         : null),
                 'has_issued_activation_code' => $subscription->license?->activationCodes
                     ->contains(fn (LicenseActivationCode $code) => $code->license_platform_account_link_id === null
                         && $code->status === 'issued') ?? false,
-                'platform_account_links' => $subscription->license?->platformAccountLinks
-                    ->map(fn (LicensePlatformAccountLink $link) => [
-                        'uuid' => $link->uuid,
-                        'business_uuid' => $link->business_uuid,
-                        'status' => $link->status,
-                        'can_generate_activation_code' => $subscription->license?->status === 'active'
-                            && $link->status === 'approved'
-                            && in_array($subscription->product->licensing_mode, ['platform_account', 'hybrid'], true),
-                        'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) =>
-                            $code->license_platform_account_link_id === $link->id
-                            && $code->bound_installation_uuid === null
-                            && $code->status === 'issued') ?? false,
-                    ])->values() ?? collect(),
             ])
             ->values();
 

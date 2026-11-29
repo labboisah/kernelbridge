@@ -92,7 +92,7 @@ final class PartnerClientNotifications
         ));
     }
 
-    public function licenseActivationKey(Subscription $subscription, string $licenseKey): void
+    public function licenseActivationKey(Subscription $subscription, string $licenseKey, bool $productPlatform = false): void
     {
         $subscription->loadMissing(['customer', 'product']);
         if (! $subscription->customer->email) {
@@ -101,9 +101,16 @@ final class PartnerClientNotifications
             return;
         }
 
+        $subject = $productPlatform
+            ? 'Product platform activation code: '.$subscription->product->name
+            : 'Activation key: '.$subscription->product->name;
+        $message = $productPlatform
+            ? "Your activation code to activate your {$subscription->product->name} account with this license is {$licenseKey}. Keep this code private; it remains valid until your subscription or license is deactivated."
+            : "Your reusable {$subscription->product->name} activation key is {$licenseKey}. Keep this key private. It remains valid until your subscription or license is deactivated.";
+
         Notification::route('mail', $subscription->customer->email)->notify(new PartnerClientMilestone(
-            'Activation key: '.$subscription->product->name,
-            "Your reusable {$subscription->product->name} activation key is {$licenseKey}. Keep this key private. It remains valid until your subscription or license is deactivated.",
+            $subject,
+            $message,
             'View setup details',
             route('portal.licenses.index'),
         ));
