@@ -16,7 +16,7 @@ const availablePlans = computed(() => props.plans.filter(plan => plan.product_id
 const selectedPlan = computed(() => availablePlans.value.find(plan => plan.uuid === form.plan_uuid));
 const preview = computed(() => {
     if (!selectedPlan.value || !Number.isInteger(Number(form.quantity)) || form.quantity < 1 || form.quantity > 1000) return null;
-    const subtotal = Math.round(Number(selectedPlan.value.price) * 100) * Number(form.quantity);
+    const subtotal = Math.round((Number(selectedPlan.value.price) + Number(selectedPlan.value.setup_fee)) * 100) * Number(form.quantity);
     if (subtotal > 100000000000) return null;
     const tax = Math.round(subtotal * Math.round(Number(props.vatRate) * 100) / 10000);
     return { subtotal: (subtotal / 100).toFixed(2), tax: (tax / 100).toFixed(2), total: ((subtotal + tax) / 100).toFixed(2) };
@@ -67,7 +67,7 @@ const submit = () => form.post(route('partner.quotations.store'), {
                 <label>Plan
                     <select v-model="form.plan_uuid" required>
                         <option value="">Choose a plan</option>
-                        <option v-for="plan in availablePlans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} - {{ plan.currency }} {{ plan.price }} / {{ plan.billing_cycle }}</option>
+                        <option v-for="plan in availablePlans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} - {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}{{ Number(plan.setup_fee) > 0 ? ` + ${plan.currency} ${plan.setup_fee} setup` : '' }}</option>
                     </select>
                 </label>
                 <label>Quantity<input v-model="form.quantity" type="number" min="1" max="1000" required /></label>
@@ -92,7 +92,8 @@ const submit = () => form.post(route('partner.quotations.store'), {
             <label>Description<textarea v-model="form.description" required maxlength="5000" rows="3" placeholder="Describe what this quotation covers" /></label>
             <label>Terms<textarea v-model="form.terms" maxlength="5000" rows="3" /></label>
             <div v-if="preview" class="rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
-                <p>Catalogue unit price: {{ selectedPlan.currency }} {{ selectedPlan.price }} / {{ selectedPlan.billing_cycle }}</p>
+                <p>Plan price: {{ selectedPlan.currency }} {{ selectedPlan.price }} / {{ selectedPlan.billing_cycle === 'lifetime' ? 'Lifetime' : selectedPlan.billing_cycle }}</p>
+                <p v-if="Number(selectedPlan.setup_fee) > 0">One-time setup per subscription: {{ selectedPlan.currency }} {{ selectedPlan.setup_fee }}</p>
                 <p>Subtotal: {{ selectedPlan.currency }} {{ preview.subtotal }}</p>
                 <p>VAT ({{ vatRate }}%): {{ selectedPlan.currency }} {{ preview.tax }}</p>
                 <p class="font-bold">Total: {{ selectedPlan.currency }} {{ preview.total }}</p>

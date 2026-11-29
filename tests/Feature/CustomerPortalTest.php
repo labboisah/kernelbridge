@@ -456,6 +456,173 @@ final class CustomerPortalTest extends TestCase
             ->where('subscription_id', $subscription->id)->sum('amount'));
     }
 
+    public function test_customer_can_buy_a_free_lifetime_plan_with_a_one_time_setup_invoice(): void
+    {
+        [$user, $customer] = $this->account('free-plan@example.com', 'KBT-CUS-000045');
+        $cataloguePlan = Plan::query()->where('slug', 'basic')->firstOrFail();
+        $freePlan = Plan::factory()->create([
+            'product_id' => $cataloguePlan->product_id,
+            'billing_cycle' => 'lifetime',
+            'price' => '0.00',
+            'setup_fee' => '1250.00',
+            'trial_days' => 0,
+            'currency' => $cataloguePlan->currency,
+        ]);
+
+        $this->actingAs($user)->post(route('portal.services.store'), [
+            'product_uuid' => $cataloguePlan->product->uuid,
+            'plan_uuid' => $freePlan->uuid,
+            'auto_renew' => true,
+        ])->assertRedirect();
+
+        $subscription = Subscription::query()->where('customer_id', $customer->id)->sole();
+        $invoice = Invoice::query()->sole();
+        $this->assertSame('pending', $subscription->status->value);
+        $this->assertSame('lifetime', $subscription->billing_cycle->value);
+        $this->assertFalse($subscription->auto_renew);
+        $this->assertNull($subscription->ends_at);
+        $this->assertSame('1250.00', $invoice->subtotal);
+        $this->assertSame('1250.00', $invoice->items()->where('description', 'One-time setup and installation')->value('unit_price'));
+
+        app(InvoiceManager::class)->payment($invoice, [
+            'amount' => $invoice->balance,
+            'method' => 'bank_transfer',
+            'reference' => 'CUSTOMER-FREE-PLAN-SETUP',
+            'paid_at' => now(),
+        ], $user);
+
+        $this->assertSame('active', $subscription->fresh()->status->value);
+        $this->assertNull($subscription->fresh()->ends_at);
+        $this->assertSame('paid', $invoice->fresh()->status->value);
+    }
+
+    public function test_customer_lifetime_upgrade_uses_unused_value_and_account_credit_before_invoicing(): void
+    {
+        [$user, $customer] = $this->account('lifetime-upgrade@example.com', 'KBT-CUS-000046');
+        $currentPlan = Plan::query()->where('slug', 'basic')->firstOrFail();
+        $lifetimePlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'billing_cycle' => 'lifetime',
+            'price' => '7500.00',
+            'setup_fee' => '9000.00',
+            'trial_days' => 0,
+            'currency' => $currentPlan->currency,
+        ]);
+        $paidInvoice = Invoice::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'paid',
+            'vat_rate' => '0.00',
+            'total' => '10000.00',
+            'balance' => '0.00',
+            'amount_paid' => '10000.00',
+            'created_by' => $user->id,
+        ]);
+        $subscription = Subscription::factory()->create([
+            'customer_id' => $customer->id,
+            'product_id' => $currentPlan->product_id,
+            'plan_id' => $currentPlan->id,
+            'invoice_id' => $paidInvoice->id,
+            'status' => 'active',
+            'starts_at' => now()->subDays(15),
+            'ends_at' => now()->addDays(15),
+            'price' => '10000.00',
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => 'monthly',
+            'created_by' => $user->id,
+        ]);
+        CustomerCreditEntry::query()->create([
+            'customer_id' => $customer->id,
+            'reference' => 'existing-lifetime-credit',
+            'currency' => $currentPlan->currency,
+            'amount' => '1000.00',
+            'description' => 'Existing account credit.',
+            'created_by' => $user->id,
+        ]);
+        $expectedLifetimeTotal = app(\App\Domain\Sales\Services\QuotationCalculator::class)->calculate([[
+            'quantity' => '1',
+            'unit_price' => $lifetimePlan->price,
+            'discount' => '0.00',
+            'tax' => '0.00',
+        ]], \App\Models\BillingSetting::vatRate())['total'];
+
+        $this->actingAs($user)->put(route('portal.services.update', $subscription), [
+            'plan_uuid' => $lifetimePlan->uuid,
+            'auto_renew' => true,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $changeInvoice = Invoice::query()->latest('id')->firstOrFail();
+        $order = SubscriptionPlanChangeOrder::query()->sole();
+        $this->assertSame('7500.00', $changeInvoice->subtotal);
+        $this->assertSame($expectedLifetimeTotal, $changeInvoice->total);
+        $this->assertGreaterThan(0, (float) $changeInvoice->balance);
+        $this->assertSame('partially_paid', $changeInvoice->status->value);
+        $this->assertSame($currentPlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('pending', $order->status);
+
+        app(InvoiceManager::class)->payment($changeInvoice, [
+            'amount' => $changeInvoice->balance,
+            'method' => 'bank_transfer',
+            'reference' => 'CUSTOMER-LIFETIME-UPGRADE',
+            'paid_at' => now(),
+        ], $user);
+
+        $this->assertSame($lifetimePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('lifetime', $subscription->fresh()->billing_cycle->value);
+        $this->assertNull($subscription->fresh()->ends_at);
+        $this->assertFalse($subscription->fresh()->auto_renew);
+        $this->assertSame('applied', $order->fresh()->status);
+    }
+
+    public function test_customer_can_switch_to_free_immediately_and_keep_unused_term_as_credit(): void
+    {
+        [$user, $customer] = $this->account('free-switch@example.com', 'KBT-CUS-000047');
+        $currentPlan = Plan::factory()->create(['price' => '1000.00', 'billing_cycle' => 'monthly']);
+        $freePlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'billing_cycle' => 'lifetime',
+            'price' => '0.00',
+            'setup_fee' => '5000.00',
+            'trial_days' => 0,
+            'currency' => $currentPlan->currency,
+        ]);
+        $paidInvoice = Invoice::factory()->create([
+            'customer_id' => $customer->id,
+            'status' => 'paid',
+            'vat_rate' => '0.00',
+            'total' => '1000.00',
+            'balance' => '0.00',
+            'amount_paid' => '1000.00',
+            'created_by' => $user->id,
+        ]);
+        $subscription = Subscription::factory()->create([
+            'customer_id' => $customer->id,
+            'product_id' => $currentPlan->product_id,
+            'plan_id' => $currentPlan->id,
+            'invoice_id' => $paidInvoice->id,
+            'status' => 'active',
+            'starts_at' => now()->subDays(15),
+            'ends_at' => now()->addDays(15),
+            'price' => '1000.00',
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => 'monthly',
+            'created_by' => $user->id,
+        ]);
+        $invoiceCount = Invoice::query()->count();
+
+        $this->actingAs($user)->put(route('portal.services.update', $subscription), [
+            'plan_uuid' => $freePlan->uuid,
+            'auto_renew' => true,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertSame($invoiceCount, Invoice::query()->count());
+        $this->assertSame($freePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('lifetime', $subscription->fresh()->billing_cycle->value);
+        $this->assertNull($subscription->fresh()->ends_at);
+        $this->assertFalse($subscription->fresh()->auto_renew);
+        $this->assertGreaterThan(0, (float) CustomerCreditEntry::query()
+            ->where('subscription_id', $subscription->id)->sum('amount'));
+    }
+
     public function test_service_form_separates_products_and_plans_and_exposes_database_features(): void
     {
         [$user, $customer] = $this->account('selector@example.com', 'KBT-CUS-000038');

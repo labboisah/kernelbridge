@@ -12,6 +12,9 @@ const selectedPlan = computed(() => availablePlans.value.find(plan => plan.uuid 
 const money = (value, currency) => new Intl.NumberFormat('en-NG', { style: 'currency', currency }).format(Number(value));
 
 watch(() => form.product_uuid, () => { form.plan_uuid = ''; });
+watch(selectedPlan, plan => {
+    if (plan?.billing_cycle === 'lifetime') form.auto_renew = false;
+});
 </script>
 
 <template>
@@ -41,7 +44,7 @@ watch(() => form.product_uuid, () => { form.plan_uuid = ''; });
                     Plan
                     <select v-model="form.plan_uuid" :disabled="!form.product_uuid" required>
                         <option value="">{{ form.product_uuid ? 'Select a plan' : 'Select a service first' }}</option>
-                        <option v-for="plan in availablePlans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} — {{ plan.billing_cycle }}</option>
+                        <option v-for="plan in availablePlans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} — {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}</option>
                     </select>
                     <InputError :message="form.errors.plan_uuid" />
                 </label>
@@ -52,8 +55,9 @@ watch(() => form.product_uuid, () => { form.plan_uuid = ''; });
                     <p class="text-sm font-bold uppercase tracking-wider text-cyan-700">Selected plan</p>
                     <div class="mt-1 flex flex-wrap items-end justify-between gap-3">
                         <div><h2 class="text-xl font-bold text-[#0B3D6E]">{{ selectedPlan.name }}</h2><p v-if="selectedPlan.description" class="mt-1 text-sm text-slate-600">{{ selectedPlan.description }}</p></div>
-                        <p class="text-xl font-bold">{{ money(selectedPlan.price, selectedPlan.currency) }} <span class="text-sm font-medium text-slate-500">/ {{ selectedPlan.billing_cycle }}</span></p>
+                        <p class="text-xl font-bold">{{ Number(selectedPlan.price) > 0 ? money(selectedPlan.price, selectedPlan.currency) : 'Free' }} <span class="text-sm font-medium text-slate-500">/ {{ selectedPlan.billing_cycle === 'lifetime' ? 'Lifetime' : selectedPlan.billing_cycle }}</span></p>
                     </div>
+                    <p v-if="Number(selectedPlan.setup_fee) > 0" class="mt-2 text-sm text-slate-700">One-time setup and installation: {{ money(selectedPlan.setup_fee, selectedPlan.currency) }} plus VAT.</p>
                 </div>
                 <div class="p-5">
                     <h3 class="font-bold text-slate-900">Plan features</h3>
@@ -72,7 +76,8 @@ watch(() => form.product_uuid, () => { form.plan_uuid = ''; });
 
             <p v-else-if="form.product_uuid && !availablePlans.length" class="my-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">No public plans are currently available for this service. Please contact sales for a tailored quotation.</p>
 
-            <label class="flex items-center gap-3"><input v-model="form.auto_renew" type="checkbox" class="rounded border-slate-300 text-[#0797A5] focus:ring-[#0797A5]" /><span>Automatically renew this service</span></label>
+            <label v-if="selectedPlan?.billing_cycle !== 'lifetime'" class="flex items-center gap-3"><input v-model="form.auto_renew" type="checkbox" class="rounded border-slate-300 text-[#0797A5] focus:ring-[#0797A5]" /><span>Automatically renew this service</span></label>
+            <p v-else class="text-sm text-slate-600">Lifetime plans do not renew or expire.</p>
             <div class="mt-6 flex gap-3"><button class="form-button" :disabled="form.processing || !selectedPlan">{{ form.processing ? 'Preparing invoice...' : 'Create invoice and continue to payment' }}</button><Link :href="route('portal.services.index')" class="rounded-xl border px-6 py-3">Cancel</Link></div>
         </form>
     </PortalLayout>

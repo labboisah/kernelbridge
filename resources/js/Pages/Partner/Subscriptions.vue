@@ -38,7 +38,7 @@ const copyCustomerPortalLink = async url => {
 };
 const changePlan = subscription => {
     const planUuid = selectedPlans.value[subscription.uuid];
-    if (!planUuid || !confirm('Prepare an invoice for this plan change? The new plan will take effect after full payment is verified.')) return;
+    if (!planUuid || !confirm('Continue with this plan change? Any required invoice will use available account credit first; some changes apply immediately.')) return;
     processing.value = subscription.uuid;
     router.post(route('partner.subscriptions.plan-change', subscription.uuid), { plan_uuid: planUuid }, {
         preserveScroll: true,
@@ -78,7 +78,7 @@ const cancelPlanChange = subscription => {
             <article v-for="subscription in subscriptions.data" :key="subscription.uuid" class="rounded-xl bg-white p-5">
                 <h2 class="font-bold">{{ subscription.customer.name }} · {{ subscription.product.name }}</h2>
                 <p class="mt-2 text-sm text-slate-600">{{ subscription.subscription_number }} · {{ subscription.plan.name }} · {{ subscription.status }}</p>
-                <p class="mt-2 text-sm text-slate-600">Starts {{ date(subscription.starts_at) }} · Ends {{ date(subscription.ends_at) }}</p>
+                <p class="mt-2 text-sm text-slate-600">Starts {{ date(subscription.starts_at) }} · {{ subscription.billing_cycle === 'lifetime' ? 'Lifetime access with no expiry' : `Ends ${date(subscription.ends_at)}` }}</p>
                 <p v-if="subscription.can_generate_activation_code && !subscription.customer.email" class="mt-2 text-sm text-amber-700">No client email is on file; the generated code will only be shown here.</p>
                 <div v-if="subscription.product.licensing_mode === 'platform_account'" class="mt-3 text-sm text-violet-800">
                     <p>Share the customer portal link with the client; they must sign in to approve the product account.</p>
@@ -100,11 +100,11 @@ const cancelPlanChange = subscription => {
                         <label class="min-w-56 flex-1 text-sm font-semibold">New plan
                             <select v-model="selectedPlans[subscription.uuid]" class="mt-1 w-full rounded-lg border-slate-300">
                                 <option value="">Choose a plan</option>
-                                <option v-for="plan in subscription.available_plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} · {{ plan.currency }} {{ plan.price }} / {{ plan.billing_cycle }}</option>
+                                <option v-for="plan in subscription.available_plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} · {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}{{ Number(plan.setup_fee) > 0 ? ` + ${plan.currency} ${plan.setup_fee} setup` : '' }}</option>
                             </select>
                         </label>
                         <button type="submit" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid || !selectedPlans[subscription.uuid]">
-                            {{ processing === subscription.uuid ? 'Preparing invoice...' : 'Prepare plan-change invoice' }}
+                            {{ processing === subscription.uuid ? 'Submitting...' : 'Change plan' }}
                         </button>
                     </form>
                 </div>

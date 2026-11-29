@@ -56,7 +56,8 @@ final class CheckoutController extends Controller
         if ($plan->product->repository_url && ! $release) {
             throw ValidationException::withMessages(['packages' => 'The selected product release is not built and ready for download. Contact sales before placing this order.']);
         }
-        if ($plans->contains(fn ($p) => $p->price === null || (float) $p->price <= 0)) {
+        if ($plans->contains(fn ($p) => $p->price === null
+            || ((float) $p->price <= 0 && (float) $p->setup_fee <= 0))) {
             throw ValidationException::withMessages(['packages' => 'Contact sales to price this plan before checkout.']);
         }
         $invoice = DB::transaction(function () use ($plans, $customer, $plan, $data, $request, $release) {

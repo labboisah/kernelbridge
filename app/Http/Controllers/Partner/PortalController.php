@@ -214,7 +214,7 @@ class PortalController extends Controller
             'products' => Product::published()->get(['id', 'name']),
             'plans' => Plan::publiclyAvailable()->whereNotNull('price')
                 ->whereHas('product', fn ($query) => $query->published())
-                ->get(['uuid', 'name', 'product_id', 'price', 'currency', 'billing_cycle']),
+                ->get(['uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle']),
         ]);
     }
 
@@ -232,15 +232,16 @@ class PortalController extends Controller
                     ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency'),
             ])
             ->latest()
-            ->paginate(20, ['id', 'uuid', 'customer_id', 'product_id', 'plan_id', 'invoice_id', 'subscription_number', 'status', 'starts_at', 'ends_at', 'metadata']);
+            ->paginate(20, ['id', 'uuid', 'customer_id', 'product_id', 'plan_id', 'invoice_id', 'subscription_number', 'status', 'starts_at', 'ends_at', 'billing_cycle', 'currency', 'metadata']);
         $plansByProduct = Plan::publiclyAvailable()
             ->whereNotNull('price')
+            ->whereIn('billing_cycle', ['monthly', 'quarterly', 'semiannual', 'annual', 'lifetime'])
             ->whereIn('product_id', $subscriptions->getCollection()->pluck('product_id')->unique())
-            ->get(['id', 'uuid', 'name', 'product_id', 'price', 'currency', 'billing_cycle'])
+            ->get(['id', 'uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle'])
             ->groupBy('product_id');
 
         return Inertia::render('Partner/Subscriptions', [
-            'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct): array {
+            'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct, $request): array {
                 $pendingPlanChange = $subscription->planChangeOrders->first();
 
                 return [
@@ -250,6 +251,7 @@ class PortalController extends Controller
                     'plan' => ['name' => $subscription->plan->name],
                     'subscription_number' => $subscription->subscription_number,
                     'status' => $subscription->status->value,
+                    'billing_cycle' => $subscription->billing_cycle->value,
                     'starts_at' => $subscription->starts_at?->toIso8601String(),
                     'ends_at' => $subscription->ends_at?->toIso8601String(),
                     'customer_portal_url' => route('portal.licenses.index'),
@@ -263,12 +265,12 @@ class PortalController extends Controller
                         && $pendingPlanChange === null,
                     'available_plans' => $plansByProduct->get($subscription->product_id, collect())
                         ->reject(fn (Plan $plan) => $plan->id === $subscription->plan_id
-                            || $plan->currency !== $subscription->currency
-                            || $plan->billing_cycle !== $subscription->billing_cycle)
+                            || $plan->currency !== $subscription->currency)
                         ->map(fn (Plan $plan) => [
                             'uuid' => $plan->uuid,
                             'name' => $plan->name,
                             'price' => $plan->price,
+                            'setup_fee' => $plan->setup_fee,
                             'currency' => $plan->currency,
                             'billing_cycle' => $plan->billing_cycle->value,
                         ])->values(),
@@ -298,7 +300,7 @@ class PortalController extends Controller
 
         return $invoice
             ? redirect()->route('partner.invoices.show', $invoice->uuid)->with('success', 'Plan-change invoice prepared. The new plan takes effect after full payment is verified.')
-            : back()->with('success', 'Plan changed. Any prorated downgrade credit has been added to the client account.');
+            : back()->with('success', 'Plan changed. Any eligible unused-term credit has been added to the client account.');
     }
 
     public function cancelSubscriptionPlanChange(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes)
@@ -423,7 +425,8 @@ class PortalController extends Controller
         return Inertia::render('Partner/Invoices', [
             'invoices' => Invoice::whereIn('customer_id', (clone $clients)->select('id'))->with('customer:id,name')->latest()->paginate(20),
             'customers' => $clients->get(['uuid', 'name']),
-            'plans' => Plan::publiclyAvailable()->whereNotNull('price')->with('product:id,name,code')->get(['id', 'uuid', 'name', 'product_id', 'price', 'currency', 'billing_cycle']),
+            'plans' => Plan::publiclyAvailable()->whereNotNull('price')
+                ->with('product:id,name,code')->get(['id', 'uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle']),
         ]);
     }
 
@@ -440,8 +443,28 @@ class PortalController extends Controller
                 if (Subscription::where('customer_id', $customer->id)->where('product_id', $plan->product_id)->whereIn('status', ['pending', 'trial', 'active', 'grace', 'suspended'])->exists()) {
                     throw ValidationException::withMessages(['plan_uuid' => 'This client already has a current subscription for this product.']);
                 }
+                $items = [[
+                    'product_id' => $plan->product_id,
+                    'plan_id' => $plan->id,
+                    'description' => $plan->product->name.' - '.$plan->name,
+                    'quantity' => 1,
+                    'unit_price' => $plan->price,
+                    'discount' => 0,
+                    'tax' => 0,
+                ]];
+                if ((float) $plan->setup_fee > 0) {
+                    $items[] = [
+                        'product_id' => $plan->product_id,
+                        'plan_id' => $plan->id,
+                        'description' => 'One-time setup and installation',
+                        'quantity' => 1,
+                        'unit_price' => $plan->setup_fee,
+                        'discount' => 0,
+                        'tax' => 0,
+                    ];
+                }
                 $invoice = $invoices->create(['customer_id' => $customer->id, 'issue_date' => today(), 'due_date' => today()->addDays(7), 'currency' => $plan->currency,
-                    'items' => [['product_id' => $plan->product_id, 'plan_id' => $plan->id, 'description' => $plan->product->name.' - '.$plan->name, 'quantity' => 1, 'unit_price' => $plan->price, 'discount' => 0, 'tax' => 0]]], $request->user());
+                    'items' => $items], $request->user());
                 $subscriptions->create($customer, $plan, $invoice, $request->user(), ['auto_renew' => false, 'metadata' => ['checkout' => true]]);
 
                 return $invoice;
@@ -449,7 +472,7 @@ class PortalController extends Controller
             $invoices->issue($invoice, $request->user());
         }
 
-        return redirect()->route('partner.invoices.show', $invoice->uuid)->with('success', 'Invoice created at the published plan price.');
+        return redirect()->route('partner.invoices.show', $invoice->uuid)->with('success', 'Invoice created with the published plan price and any applicable one-time setup fee.');
     }
 
     public function showInvoice(Request $request, string $invoice, DocumentAssets $assets)

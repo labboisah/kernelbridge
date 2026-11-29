@@ -230,6 +230,27 @@ final class PlanManagementTest extends TestCase
             ->assertSessionHasErrors(['billing_cycle', 'features.0.feature_key', 'features.2.feature_key']);
     }
 
+    public function test_free_plan_requires_lifetime_billing_and_a_paid_setup_fee(): void
+    {
+        $admin = $this->administrator();
+        $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $payload = $this->payload();
+        $payload['billing_cycle'] = 'lifetime';
+        $payload['price'] = '0.00';
+        $payload['setup_fee'] = '0.00';
+        $payload['trial_days'] = 0;
+
+        $this->actingAs($admin)->post(route('admin.products.plans.store', $product), $payload)
+            ->assertSessionHasErrors('setup_fee');
+
+        $payload['setup_fee'] = '2500.00';
+        $this->post(route('admin.products.plans.store', $product), $payload)->assertRedirect();
+        $plan = Plan::query()->where('product_id', $product->id)->where('slug', 'growth')->firstOrFail();
+        $this->assertSame('lifetime', $plan->billing_cycle->value);
+        $this->assertSame('0.00', $plan->price);
+        $this->assertSame('2500.00', $plan->setup_fee);
+    }
+
     private function administrator(): User
     {
         $user = User::factory()->create();

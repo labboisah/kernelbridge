@@ -25,7 +25,7 @@ final readonly class SubscriptionService
             if ($price === null) {
                 throw ValidationException::withMessages(['price' => 'A contracted price is required for custom plans.']);
             }
-            $subscription = Subscription::query()->create(['customer_id' => $customer->id, 'product_id' => $plan->product_id, 'product_release_id' => $options['product_release_id'] ?? null, 'plan_id' => $plan->id, 'invoice_id' => $invoice?->id, 'status' => SubscriptionStatus::Pending, 'auto_renew' => $options['auto_renew'] ?? true, 'price' => $price, 'currency' => $options['currency'] ?? $plan->currency, 'billing_cycle' => $plan->billing_cycle, 'metadata' => $options['metadata'] ?? null, 'created_by' => $actor->id]);
+            $subscription = Subscription::query()->create(['customer_id' => $customer->id, 'product_id' => $plan->product_id, 'product_release_id' => $options['product_release_id'] ?? null, 'plan_id' => $plan->id, 'invoice_id' => $invoice?->id, 'status' => SubscriptionStatus::Pending, 'auto_renew' => $plan->billing_cycle === BillingCycle::Lifetime ? false : ($options['auto_renew'] ?? true), 'price' => $price, 'currency' => $options['currency'] ?? $plan->currency, 'billing_cycle' => $plan->billing_cycle, 'metadata' => $options['metadata'] ?? null, 'created_by' => $actor->id]);
             $customer->products()->syncWithoutDetaching([$plan->product_id]);
             $subscription->forceFill(['subscription_number' => sprintf('KBT-SUB-%s-%06d', now()->year, $subscription->id)])->save();
             $this->change($subscription, 'created', null, $plan, $actor, [], 'New subscription');
@@ -44,7 +44,7 @@ final readonly class SubscriptionService
             $start = $startsAt ?? now();
             $end = $this->cycleEnd($start, $subscription->billing_cycle);
             $before = $this->state($subscription);
-            $subscription->update(['invoice_id' => $invoice->id, 'status' => SubscriptionStatus::Active, 'starts_at' => $start, 'ends_at' => $end, 'grace_ends_at' => null]);
+            $subscription->update(['invoice_id' => $invoice->id, 'status' => SubscriptionStatus::Active, 'starts_at' => $start, 'ends_at' => $end, 'trial_ends_at' => null, 'grace_ends_at' => null, 'auto_renew' => $subscription->billing_cycle === BillingCycle::Lifetime ? false : $subscription->auto_renew]);
             $this->entitlements->snapshot($subscription, $subscription->plan);
             $this->change($subscription, 'activated', $subscription->plan, $subscription->plan, $actor, $before, 'Paid invoice activation');
             app(\App\Domain\Partners\CommissionService::class)->accrue($invoice);
@@ -56,7 +56,9 @@ final readonly class SubscriptionService
     public function startTrial(Subscription $subscription, User $actor, ?CarbonInterface $startsAt = null): Subscription
     {
         return DB::transaction(function () use ($subscription, $actor, $startsAt): Subscription {
-            if ($subscription->status !== SubscriptionStatus::Pending || $subscription->plan->trial_days < 1) {
+            if ($subscription->status !== SubscriptionStatus::Pending
+                || $subscription->plan->billing_cycle === BillingCycle::Lifetime
+                || $subscription->plan->trial_days < 1) {
                 throw ValidationException::withMessages(['status' => 'This subscription is not eligible for trial.']);
             }
             $start = $startsAt ?? now();
@@ -74,6 +76,9 @@ final readonly class SubscriptionService
         return DB::transaction(function () use ($subscription, $invoice, $actor): Subscription {
             if (array_key_exists('selected_packages', $subscription->metadata ?? [])) {
                 throw ValidationException::withMessages(['invoice_id' => 'Use the package renewal invoice flow for this subscription.']);
+            }
+            if ($subscription->billing_cycle === BillingCycle::Lifetime) {
+                throw ValidationException::withMessages(['invoice_id' => 'Lifetime subscriptions do not require renewal.']);
             }
             if (! $this->matchesInvoice($subscription, $invoice)) {
                 throw ValidationException::withMessages(['invoice_id' => 'A matching paid renewal invoice is required.']);
@@ -107,7 +112,26 @@ final readonly class SubscriptionService
             $amounts = $amounts ?? $this->proration->calculate($subscription, $newPlan, $effectiveAt);
             $before = $this->state($subscription);
             $type = (float) $newPlan->price >= (float) $subscription->price ? 'upgraded' : 'downgraded';
-            $subscription->update(['plan_id' => $newPlan->id, 'price' => $newPlan->price, 'currency' => $newPlan->currency, 'billing_cycle' => $newPlan->billing_cycle]);
+            $dates = [];
+            if ($newPlan->billing_cycle === BillingCycle::Lifetime) {
+                $dates = [
+                    'starts_at' => $effectiveAt,
+                    'ends_at' => null,
+                    'trial_ends_at' => null,
+                    'grace_ends_at' => null,
+                    'auto_renew' => false,
+                    'renewal_notice_sent_at' => null,
+                ];
+            } elseif ($subscription->billing_cycle === BillingCycle::Lifetime) {
+                $dates = [
+                    'starts_at' => $effectiveAt,
+                    'ends_at' => $this->cycleEnd($effectiveAt, $newPlan->billing_cycle),
+                    'trial_ends_at' => null,
+                    'grace_ends_at' => null,
+                    'renewal_notice_sent_at' => null,
+                ];
+            }
+            $subscription->update(['plan_id' => $newPlan->id, 'price' => $newPlan->price, 'currency' => $newPlan->currency, 'billing_cycle' => $newPlan->billing_cycle, ...$dates]);
             $this->entitlements->snapshot($subscription, $newPlan);
             $this->change($subscription, $type, $oldPlan, $newPlan, $actor, $before, 'Plan changed', $amounts, $effectiveAt);
 
@@ -118,6 +142,9 @@ final readonly class SubscriptionService
     public function extend(Subscription $subscription, int $days, User $actor, string $reason): Subscription
     {
         return DB::transaction(function () use ($subscription, $days, $actor, $reason): Subscription {
+            if ($subscription->billing_cycle === BillingCycle::Lifetime) {
+                throw ValidationException::withMessages(['days' => 'Lifetime subscriptions do not have an expiry date to extend.']);
+            }
             if ($days < 1) {
                 throw ValidationException::withMessages(['days' => 'Extension must be at least one day.']);
             } $before = $this->state($subscription);
@@ -178,9 +205,10 @@ final readonly class SubscriptionService
         });
     }
 
-    private function cycleEnd(CarbonInterface $start, BillingCycle $cycle): CarbonInterface
+    private function cycleEnd(CarbonInterface $start, BillingCycle $cycle): ?CarbonInterface
     {
         return match ($cycle) {
+            BillingCycle::Lifetime => null,
             BillingCycle::Monthly => $start->copy()->addMonthNoOverflow(), BillingCycle::Quarterly => $start->copy()->addMonthsNoOverflow(3), BillingCycle::Semiannual => $start->copy()->addMonthsNoOverflow(6), BillingCycle::Annual => $start->copy()->addYearNoOverflow(), BillingCycle::OneTime, BillingCycle::Custom => throw ValidationException::withMessages(['billing_cycle' => 'An explicit term is required for this billing cycle.'])
         };
     }

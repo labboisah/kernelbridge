@@ -315,6 +315,29 @@ class CheckoutTest extends TestCase
         $this->assertSame('EDUNEXA-SCHOOL-01', $activation->device_name);
     }
 
+    public function test_edunexa_free_lifetime_plan_charges_setup_and_activates_without_expiry(): void
+    {
+        $this->seed([PlanSeeder::class, EdunexaModuleSeeder::class]);
+        $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $plan = Plan::query()->where('product_id', $product->id)->where('slug', 'basic')->firstOrFail();
+        $plan->update([
+            'billing_cycle' => 'lifetime',
+            'price' => '0.00',
+            'setup_fee' => '2500.00',
+            'trial_days' => 0,
+        ]);
+
+        $invoice = app(EdunexaModulePurchaseService::class)->purchase(Customer::sole(), $plan->uuid, $this->owner);
+        $this->assertSame('2500.00', $invoice->subtotal);
+        $this->pay($invoice);
+
+        $subscription = Subscription::sole();
+        $this->assertSame('active', $subscription->status->value);
+        $this->assertSame('lifetime', $subscription->billing_cycle->value);
+        $this->assertFalse($subscription->auto_renew);
+        $this->assertNull($subscription->ends_at);
+    }
+
     public function test_admin_controls_hosting_price_and_customer_cannot_edit_it(): void
     {
         $this->put(route('admin.hosting.update'), ['enabled' => true, 'currency' => 'NGN', 'monthly_price' => '25000.00'])->assertForbidden();

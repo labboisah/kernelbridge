@@ -45,13 +45,13 @@ const copy = async key => { try { await navigator.clipboard.writeText(key); } ca
 
         <section class="mb-8 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
             <h2 class="text-xl font-bold">EduNexa plans</h2>
-            <p class="mt-2 text-sm text-slate-600">Choose an annual plan. Each plan includes its listed modules and features. VAT: {{ vatRate }}%.</p>
+            <p class="mt-2 text-sm text-slate-600">Choose a plan that fits your account. Lifetime plans do not renew or expire. Each plan includes its listed modules and features. VAT: {{ vatRate }}%.</p>
             <div v-if="edunexaOrder" class="mt-4 rounded-xl bg-cyan-50 p-4 text-sm">You already have an EduNexa {{ edunexaOrder.status }} subscription.<Link v-if="edunexaOrder.invoice" :href="route('portal.invoices.show', edunexaOrder.invoice.uuid)" class="ml-2 font-bold text-cyan-800 underline">View invoice {{ edunexaOrder.invoice.number }}</Link></div>
             <form class="mt-5" @submit.prevent="purchaseEdunexa">
                 <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                     <label v-for="plan in edunexaPlans" :key="plan.uuid" class="rounded-xl border p-5" :class="edunexaForm.plan_uuid === plan.uuid ? 'border-cyan-600 bg-cyan-50' : 'border-slate-200'">
                         <span class="flex items-start gap-3"><input v-model="edunexaForm.plan_uuid" type="radio" name="edunexa_plan" :value="plan.uuid" :disabled="!plan.purchasable" class="mt-1" /><span><strong class="text-lg">{{ plan.name }}</strong><span class="mt-1 block text-sm text-slate-600">{{ plan.description }}</span></span></span>
-                        <p class="mt-4 text-lg font-bold">{{ plan.purchasable ? money(plan.price, plan.currency) + ' / ' + plan.billing_cycle : 'Custom quote' }}</p>
+                        <p class="mt-4 text-lg font-bold">{{ plan.purchasable ? (Number(plan.price) > 0 ? money(plan.price, plan.currency) : 'Free') + ' / ' + (plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle) : 'Custom quote' }}</p>
                         <div class="mt-4 divide-y divide-slate-200"><details v-for="module in plan.modules" :key="module.code" class="py-3"><summary class="feature-toggle cursor-pointer font-semibold text-slate-800"><span>{{ module.name }}</span><span class="ml-2 text-xs font-normal text-slate-500">View features</span></summary><p class="mt-2 text-sm text-slate-600">{{ module.description }}</p><ul class="mt-3 space-y-3 text-sm"><li v-for="feature in module.features" :key="feature.key" class="text-slate-700"><strong>{{ feature.name }}</strong><span class="ml-1 text-xs text-cyan-800">{{ feature.enabled ? 'Included' : (feature.ready ? 'Not included in this plan' : 'Coming soon') }}</span><span class="block text-slate-500">{{ feature.description }}</span></li></ul></details></div>
                         <p v-if="plan.slug === 'enterprise'" class="mt-4 text-sm font-semibold text-amber-700">Contact sales for custom Enterprise pricing.</p>
                     </label>

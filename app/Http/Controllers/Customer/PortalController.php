@@ -124,7 +124,8 @@ final class PortalController extends Controller
 
     public function createService(Request $request): Response
     {
-        $plans = Plan::query()->publiclyAvailable()->whereNotNull('price')->with(['product:id,uuid,name,code', 'features', 'limits'])->get();
+        $plans = Plan::query()->publiclyAvailable()->whereNotNull('price')
+            ->with(['product:id,uuid,name,code', 'features', 'limits'])->get();
 
         return Inertia::render('Customer/Services/Create', [
             'customer' => $this->primaryCustomer($request)->only(['uuid', 'name', 'customer_number']),
@@ -149,13 +150,36 @@ final class PortalController extends Controller
             throw ValidationException::withMessages(['plan_uuid' => 'This account already has a current service for that product. Manage the existing service instead.']);
         }
         [$subscription, $invoice] = DB::transaction(function () use ($customer, $plan, $request, $service, $invoices): array {
+            $items = [[
+                'product_id' => $plan->product_id,
+                'plan_id' => $plan->id,
+                'description' => $plan->product->name.' - '.$plan->name.' plan',
+                'quantity' => 1,
+                'unit_price' => $plan->price,
+                'discount' => 0,
+                'tax' => 0,
+            ]];
+            if ((float) $plan->setup_fee > 0) {
+                $items[] = [
+                    'product_id' => $plan->product_id,
+                    'plan_id' => $plan->id,
+                    'description' => 'One-time setup and installation',
+                    'quantity' => 1,
+                    'unit_price' => $plan->setup_fee,
+                    'discount' => 0,
+                    'tax' => 0,
+                ];
+            }
             $invoice = $invoices->create([
                 'customer_id' => $customer->id, 'issue_date' => today(), 'due_date' => today()->addDays(7), 'currency' => $plan->currency,
                 'notes' => 'Automatically generated for a new '.$plan->product->name.' service.', 'terms' => 'Service activation occurs after full payment is verified.',
-                'items' => [['product_id' => $plan->product_id, 'plan_id' => $plan->id, 'description' => $plan->product->name.' â€” '.$plan->name.' plan', 'quantity' => 1, 'unit_price' => $plan->price, 'discount' => 0, 'tax' => 0]],
+                'items' => $items,
             ], $request->user());
 
-            return [$service->create($customer, $plan, $invoice, $request->user(), ['auto_renew' => $request->boolean('auto_renew')]), $invoice];
+            return [$service->create($customer, $plan, $invoice, $request->user(), [
+                'auto_renew' => $request->boolean('auto_renew'),
+                'metadata' => ['checkout' => true],
+            ]), $invoice];
         });
         $invoices->issue($invoice, $request->user());
 
@@ -190,7 +214,7 @@ final class PortalController extends Controller
             ->where('product_id', $subscription->product_id)
             ->whereNotNull('price')
             ->where('currency', $subscription->currency)
-            ->where('billing_cycle', $subscription->billing_cycle->value)
+            ->whereIn('billing_cycle', ['monthly', 'quarterly', 'semiannual', 'annual', 'lifetime'])
             ->with(['product:id,uuid,name,code', 'features', 'limits'])
             ->get();
         $pendingPlanChange = $subscription->planChangeOrders()
@@ -225,17 +249,19 @@ final class PortalController extends Controller
         $this->ownedSubscription($request, $subscription);
         $plan = Plan::query()->publiclyAvailable()->where('product_id', $subscription->product_id)->whereNotNull('price')->where('uuid', $request->validated('plan_uuid'))->firstOrFail();
         if ($plan->id === $subscription->plan_id) {
-            $subscription->update(['auto_renew' => $request->boolean('auto_renew')]);
+            $subscription->update(['auto_renew' => $plan->billing_cycle->value === 'lifetime' ? false : $request->boolean('auto_renew')]);
 
             return back()->with('success', 'Service preferences updated.');
         }
 
         $invoice = $changes->request($subscription, $plan, $request->user());
-        $subscription->update(['auto_renew' => $request->boolean('auto_renew')]);
+        if (! $invoice && $plan->billing_cycle->value !== 'lifetime') {
+            $subscription->update(['auto_renew' => $request->boolean('auto_renew')]);
+        }
 
         return $invoice
             ? redirect()->route('portal.invoices.show', $invoice)->with('success', 'Plan-change invoice prepared. The new plan takes effect after full payment is verified.')
-            : back()->with('success', 'Plan changed. Any prorated downgrade credit has been added to your account.');
+            : back()->with('success', 'Plan changed. Any eligible unused-term credit has been added to your account.');
     }
 
     public function cancelServicePlanChange(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes): RedirectResponse
@@ -350,7 +376,9 @@ final class PortalController extends Controller
                 return ['uuid' => $plan->uuid, 'slug' => $plan->slug, 'name' => $plan->name,
                     'description' => $plan->description, 'price' => $plan->price, 'setup_fee' => $plan->setup_fee,
                     'currency' => $plan->currency, 'billing_cycle' => $plan->billing_cycle->value,
-                    'purchasable' => $plan->price !== null && (float) $plan->price > 0,
+                    'purchasable' => $plan->price !== null
+                        && ((float) $plan->price > 0
+                            || ($plan->billing_cycle->value === 'lifetime' && (float) $plan->setup_fee > 0)),
                     'modules' => $modules];
             });
         $edunexaOrder = Subscription::query()->whereIn('customer_id', $this->customerIds($request))
@@ -590,7 +618,7 @@ final class PortalController extends Controller
     private function planData(Plan $plan): array
     {
         return ['uuid' => $plan->uuid, 'name' => $plan->name, 'product_uuid' => $plan->product?->uuid, 'product' => $plan->product?->name, 'product_code' => $plan->product?->code,
-            'price' => $plan->price, 'currency' => $plan->currency, 'billing_cycle' => $plan->billing_cycle->value,
+            'price' => $plan->price, 'setup_fee' => $plan->setup_fee, 'currency' => $plan->currency, 'billing_cycle' => $plan->billing_cycle->value,
             'trial_days' => $plan->trial_days, 'description' => $plan->description,
             'features' => $plan->features->map(fn ($feature) => ['key' => $feature->feature_key, 'name' => $feature->feature_name, 'enabled' => $feature->enabled, 'limit' => $feature->limit_value]),
             'limits' => $plan->limits->map(fn ($limit) => ['key' => $limit->limit_key, 'name' => $limit->limit_name, 'value' => $limit->limit_value])];

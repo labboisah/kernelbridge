@@ -23,7 +23,11 @@ final readonly class EdunexaModulePurchaseService
             Customer::query()->lockForUpdate()->findOrFail($customer->id);
             $product = \App\Models\Product::query()->where('code', 'EDUNEXA')->firstOrFail();
             $plan = Plan::query()->with('features')->where('product_id', $product->id)->where('uuid', $planUuid)->lockForUpdate()->firstOrFail();
-            if (! $plan->is_active || ! $plan->is_public || $plan->price === null || (float) $plan->price <= 0) {
+            $freeLifetimePlan = $plan->billing_cycle === \App\Enums\BillingCycle::Lifetime
+                && (float) $plan->price === 0.0
+                && (float) $plan->setup_fee > 0;
+            if (! $plan->is_active || ! $plan->is_public || $plan->price === null
+                || ((float) $plan->price <= 0 && ! $freeLifetimePlan)) {
                 throw ValidationException::withMessages(['plan_uuid' => 'Choose an available, priced EduNexa plan. Enterprise plans require a quote from sales.']);
             }
 

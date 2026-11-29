@@ -45,7 +45,7 @@ const submit = () => form.post(route('partner.invoices.store'));
                 <select v-model="form.plan_uuid" required>
                     <option value="">Choose a plan</option>
                     <option v-for="plan in visiblePlans" :key="plan.uuid" :value="plan.uuid">
-                        {{ productName(plan.product_id) }} - {{ plan.name }} - {{ plan.currency }} {{ plan.price }} / {{ plan.billing_cycle }}
+                        {{ productName(plan.product_id) }} - {{ plan.name }} - {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}{{ Number(plan.setup_fee) > 0 ? ` + ${plan.currency} ${plan.setup_fee} setup` : '' }}
                     </option>
                 </select>
             </label>

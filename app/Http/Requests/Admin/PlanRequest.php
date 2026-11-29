@@ -5,6 +5,7 @@ namespace App\Http\Requests\Admin;
 use App\Enums\BillingCycle;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 abstract class PlanRequest extends FormRequest
 {
@@ -49,5 +50,28 @@ abstract class PlanRequest extends FormRequest
             'is_active' => $this->boolean('is_active'),
             'is_public' => $this->boolean('is_public'),
         ]);
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            $cycle = $this->input('billing_cycle');
+            $price = $this->input('price');
+            $setupFee = $this->input('setup_fee');
+
+            if (is_numeric($price) && (float) $price === 0.0 && $cycle !== BillingCycle::Lifetime->value) {
+                $validator->errors()->add('billing_cycle', 'A zero-price Free plan must use the Lifetime billing cycle.');
+            }
+
+            if ($cycle === BillingCycle::Lifetime->value
+                && is_numeric($price) && (float) $price === 0.0
+                && (! is_numeric($setupFee) || (float) $setupFee <= 0)) {
+                $validator->errors()->add('setup_fee', 'A Free Lifetime plan requires a one-time installation fee greater than zero.');
+            }
+
+            if ($cycle === BillingCycle::Lifetime->value && (int) $this->input('trial_days', 0) > 0) {
+                $validator->errors()->add('trial_days', 'Lifetime plans do not use trials.');
+            }
+        });
     }
 }

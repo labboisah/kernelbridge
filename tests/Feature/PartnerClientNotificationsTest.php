@@ -431,6 +431,89 @@ class PartnerClientNotificationsTest extends TestCase
             ->where('subscription_id', $subscription->id)->sum('amount'));
     }
 
+    public function test_partner_can_sell_free_lifetime_then_bill_a_full_recurring_term_using_account_credit(): void
+    {
+        $partner = $this->partner();
+        [$client] = $this->registerClient($partner, 'free-lifetime-client@example.test');
+        $freePlan = Plan::factory()->create([
+            'billing_cycle' => 'lifetime',
+            'price' => '0.00',
+            'setup_fee' => '1250.00',
+            'trial_days' => 0,
+        ]);
+
+        $this->actingAs($partner)->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'plan_uuid' => $freePlan->uuid,
+        ])->assertSessionHasNoErrors();
+
+        $setupInvoice = Invoice::query()->latest('id')->firstOrFail();
+        $subscription = $client->subscriptions()->sole();
+        $this->assertSame('1250.00', $setupInvoice->subtotal);
+        $this->assertSame('pending', $subscription->status->value);
+        $this->assertSame('lifetime', $subscription->billing_cycle->value);
+        $this->assertFalse($subscription->auto_renew);
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $setupInvoice->balance,
+            'currency' => $setupInvoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'PARTNER-FREE-SETUP-PAYMENT',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $setupInvoice->id,
+            'amount' => $setupInvoice->balance,
+        ]], $partner);
+
+        $this->assertSame('active', $subscription->fresh()->status->value);
+        $this->assertNull($subscription->fresh()->ends_at);
+
+        CustomerCreditEntry::query()->create([
+            'customer_id' => $client->id,
+            'reference' => 'partner-client-credit',
+            'currency' => $freePlan->currency,
+            'amount' => '500.00',
+            'description' => 'Existing account credit.',
+            'created_by' => $partner->id,
+        ]);
+        $recurringPlan = Plan::factory()->create([
+            'product_id' => $freePlan->product_id,
+            'billing_cycle' => 'monthly',
+            'price' => '10000.00',
+            'currency' => $freePlan->currency,
+        ]);
+
+        $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'plan_uuid' => $recurringPlan->uuid,
+        ])->assertSessionHasNoErrors();
+
+        $recurringInvoice = Invoice::query()->latest('id')->firstOrFail();
+        $order = SubscriptionPlanChangeOrder::query()->sole();
+        $this->assertSame('500.00', $recurringInvoice->amount_paid);
+        $this->assertGreaterThan(0, (float) $recurringInvoice->balance);
+        $this->assertSame('lifetime', $subscription->fresh()->billing_cycle->value);
+        $this->assertSame('pending', $order->status);
+
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $recurringInvoice->balance,
+            'currency' => $recurringInvoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'PARTNER-FULL-TERM-PAYMENT',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $recurringInvoice->id,
+            'amount' => $recurringInvoice->balance,
+        ]], $partner);
+
+        $this->assertSame($recurringPlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('monthly', $subscription->fresh()->billing_cycle->value);
+        $this->assertNotNull($subscription->fresh()->ends_at);
+        $this->assertSame('applied', $order->fresh()->status);
+    }
+
     public function test_platform_account_subscription_keeps_code_generation_in_approved_flow(): void
     {
         $partner = $this->partner();

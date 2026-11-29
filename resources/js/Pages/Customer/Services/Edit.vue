@@ -1,17 +1,21 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import PortalLayout from '@/Layouts/PortalLayout.vue';
 import CustomerNavigation from '@/Components/Customer/CustomerNavigation.vue';
 import InputError from '@/Components/InputError.vue';
 const props = defineProps({ service: Object, plans: Array });
 const form = useForm({ plan_uuid: props.service.plan_uuid, auto_renew: props.service.auto_renew });
+const selectedPlan = computed(() => props.plans.find(plan => plan.uuid === form.plan_uuid));
+watch(selectedPlan, plan => {
+    if (plan?.billing_cycle === 'lifetime') form.auto_renew = false;
+});
 const action = ref(null);
 const reason = ref('');
 const canChangePlan = props.service.can_change_plan;
 const submit = () => {
     if (form.plan_uuid !== props.service.plan_uuid
-        && !confirm('Submit this plan change? Any prorated upgrade balance will be invoiced and applied after payment is verified. Downgrades apply immediately with account credit.')) return;
+        && !confirm('Submit this plan change? Lifetime and recurring plan changes may require payment; eligible account credit is applied first. Free plan changes apply immediately and unused paid time is credited.')) return;
     form.put(route('portal.services.update', props.service.uuid));
 };
 const cancelPlanChange = () => {
@@ -49,18 +53,19 @@ const transition = () => {
         <form class="form-card" @submit.prevent="submit">
             <label>Plan
                 <select v-model="form.plan_uuid" :disabled="!canChangePlan">
-                    <option v-for="plan in plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} — {{ plan.currency }} {{ plan.price }} / {{ plan.billing_cycle }}</option>
+                    <option v-for="plan in plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} — {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}</option>
                 </select>
                 <InputError :message="form.errors.plan_uuid" />
                 <span v-if="service.pending_plan_change" class="mt-1 text-xs text-slate-500">Settle or cancel the pending plan-change invoice before selecting another plan.</span>
                 <span v-else-if="service.product_code === 'MEDIFLOW'" class="mt-1 text-xs text-slate-500">Manage MediFlow packages from the installations page.</span>
                 <span v-else-if="!canChangePlan" class="mt-1 text-xs text-slate-500">Plan changes become available after the service is active.</span>
-                <span v-else class="mt-1 text-xs text-slate-500">Prorated upgrades are invoiced and apply after payment; downgrades apply immediately with account credit.</span>
+                <span v-else class="mt-1 text-xs text-slate-500">Lifetime changes use unused-term and account credit before invoicing. Switching to a Free plan is immediate; switching to recurring from Lifetime is billed for one full term.</span>
             </label>
-            <label class="mt-5 flex items-center gap-3">
+            <label v-if="selectedPlan?.billing_cycle !== 'lifetime'" class="mt-5 flex items-center gap-3">
                 <input v-model="form.auto_renew" type="checkbox" class="rounded border-slate-300 text-[#0797A5] focus:ring-[#0797A5]" />
                 <span>Automatically renew this service</span>
             </label>
+            <p v-else class="mt-5 text-sm text-slate-600">Lifetime plans do not renew or expire.</p>
             <div class="mt-6 flex gap-3">
                 <button class="form-button" :disabled="form.processing">
                     {{ form.plan_uuid !== service.plan_uuid ? 'Continue with plan change' : 'Save preferences' }}

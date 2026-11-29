@@ -42,11 +42,11 @@ const date = (value) => value ? new Intl.DateTimeFormat('en-NG', { dateStyle: 'm
                     <dl class="mt-5 grid grid-cols-2 gap-4 text-sm">
                         <div>
                             <dt class="text-slate-500">Price</dt>
-                            <dd class="font-semibold">{{ money(service.price, service.currency) }} / {{ service.billing_cycle }}</dd>
+                            <dd class="font-semibold">{{ Number(service.price) > 0 ? money(service.price, service.currency) : 'Free' }} / {{ service.billing_cycle === 'lifetime' ? 'Lifetime' : service.billing_cycle }}</dd>
                         </div>
                         <div>
                             <dt class="text-slate-500">Renewal / expiry</dt>
-                            <dd class="font-semibold">{{ date(service.ends_at) }}</dd>
+                            <dd class="font-semibold">{{ service.billing_cycle === 'lifetime' ? 'No expiry' : date(service.ends_at) }}</dd>
                         </div>
                         <div>
                             <dt class="text-slate-500">Started</dt>

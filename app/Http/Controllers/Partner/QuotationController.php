@@ -41,10 +41,11 @@ final class QuotationController extends Controller
             'plans' => Plan::publiclyAvailable()->whereNotNull('price')
                 ->whereHas('product', fn ($query) => $query->where('status', 'active'))
                 ->with(['product', 'features', 'limits'])
-                ->get(['id', 'uuid', 'product_id', 'name', 'price', 'currency', 'billing_cycle'])
+                ->get(['id', 'uuid', 'product_id', 'name', 'price', 'setup_fee', 'currency', 'billing_cycle'])
                 ->map(fn (Plan $plan) => [
                     'uuid' => $plan->uuid, 'product_id' => $plan->product_id, 'name' => $plan->name,
-                    'price' => $plan->price, 'currency' => $plan->currency, 'billing_cycle' => $plan->billing_cycle->value,
+                    'price' => $plan->price, 'setup_fee' => $plan->setup_fee,
+                    'currency' => $plan->currency, 'billing_cycle' => $plan->billing_cycle->value,
                     ...$contents->forPlan($plan),
                 ]),
             'vatRate' => BillingSetting::vatRate(),
@@ -85,15 +86,27 @@ final class QuotationController extends Controller
         if ((float) $vatRate < 0 || (float) $vatRate > 100) {
             throw ValidationException::withMessages(['plan_uuid' => 'The configured VAT rate is invalid. Contact an administrator.']);
         }
-        if ((float) $plan->price * (int) $data['quantity'] > 1000000000) {
+        $unitPrice = (float) $plan->price + (float) $plan->setup_fee;
+        if ($unitPrice * (int) $data['quantity'] > 1000000000) {
             throw ValidationException::withMessages(['quantity' => 'The quotation subtotal cannot exceed 1,000,000,000.']);
         }
-        $totals = $calculator->calculate([[
+        $quotationItems = [[
             'quantity' => (string) $data['quantity'],
             'unit_price' => $plan->price,
-        ]], $vatRate);
+        ]];
+        if ((float) $plan->setup_fee > 0) {
+            $quotationItems[] = [
+                'quantity' => (string) $data['quantity'],
+                'unit_price' => $plan->setup_fee,
+            ];
+        }
+        $totals = $calculator->calculate($quotationItems, $vatRate);
+        $quotedDescription = (float) $plan->setup_fee > 0
+            ? $data['description']."\n\nOne-time setup and installation fee per subscription: {$plan->currency} {$plan->setup_fee}."
+            : $data['description'];
+        $quotedUnitPrice = number_format($unitPrice, 2, '.', '');
         $planContents = $contents->forPlan($plan);
-        DB::transaction(function () use ($request, $data, $recipient, $plan, $vatRate, $totals, $planContents, $audit): void {
+        DB::transaction(function () use ($request, $data, $recipient, $plan, $vatRate, $totals, $planContents, $audit, $quotedDescription, $quotedUnitPrice): void {
             $quotation = PartnerQuotation::create([
                 'partner_user_id' => $request->user()->id,
                 'prospective_customer_id' => $recipient instanceof ProspectiveCustomer ? $recipient->id : null,
@@ -110,9 +123,9 @@ final class QuotationController extends Controller
                 'plan_name' => $plan->name,
                 'billing_cycle' => $plan->billing_cycle->value,
                 'currency' => $plan->currency,
-                'description' => $data['description'],
+                'description' => $quotedDescription,
                 'quantity' => $data['quantity'],
-                'unit_price' => $plan->price,
+                'unit_price' => $quotedUnitPrice,
                 'vat_rate' => $vatRate,
                 'subtotal' => $totals['subtotal'],
                 'tax' => $totals['tax'],
