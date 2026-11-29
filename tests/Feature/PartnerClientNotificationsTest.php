@@ -5,12 +5,14 @@ namespace Tests\Feature;
 use App\Domain\Finance\Services\PaymentManager;
 use App\Domain\Finance\Services\InvoiceManager;
 use App\Models\Customer;
+use App\Models\CustomerCreditEntry;
 use App\Models\Invoice;
 use App\Models\LicenseActivationCode;
 use App\Models\PartnerApplication;
 use App\Models\PartnerClientInvitation;
 use App\Models\Plan;
 use App\Models\SoftwareLicense;
+use App\Models\SubscriptionPlanChangeOrder;
 use App\Models\User;
 use App\Notifications\PartnerClientMilestone;
 use App\Notifications\PartnerClientRegistered;
@@ -351,5 +353,115 @@ class PartnerClientNotificationsTest extends TestCase
 
         $code = LicenseActivationCode::query()->where('software_license_id', $license->id)->sole();
         $this->assertTrue(password_verify(session('activation_code.code'), $code->code_hash));
+    }
+
+    public function test_partner_plan_change_applies_only_after_prorated_invoice_is_paid(): void
+    {
+        $partner = $this->partner();
+        [$client] = $this->registerClient($partner);
+        $currentPlan = Plan::factory()->create(['price' => '10000.00']);
+        $currentPlan->product->forceFill(['licensing_mode' => 'direct'])->save();
+        $this->actingAs($partner)->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'plan_uuid' => $currentPlan->uuid,
+        ])->assertSessionHasNoErrors();
+
+        $initialInvoice = Invoice::query()->latest('id')->firstOrFail();
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $initialInvoice->balance,
+            'currency' => $initialInvoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'INITIAL-SUBSCRIPTION-PAYMENT',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $initialInvoice->id,
+            'amount' => $initialInvoice->balance,
+        ]], $partner);
+
+        $subscription = $client->subscriptions()->sole();
+        $newPlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'price' => '30000.00',
+            'billing_cycle' => $currentPlan->billing_cycle,
+            'currency' => $currentPlan->currency,
+        ]);
+        $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'plan_uuid' => $newPlan->uuid,
+        ])->assertRedirect(route('partner.invoices.show', Invoice::query()->latest('id')->value('uuid')))
+            ->assertSessionHasNoErrors();
+
+        $changeInvoice = Invoice::query()->latest('id')->firstOrFail();
+        $order = SubscriptionPlanChangeOrder::query()->sole();
+        $this->assertSame($currentPlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('pending', $order->status);
+        $this->assertGreaterThan(0, (float) $changeInvoice->balance);
+
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $changeInvoice->balance,
+            'currency' => $changeInvoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'PLAN-CHANGE-PAYMENT',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $changeInvoice->id,
+            'amount' => $changeInvoice->balance,
+        ]], $partner);
+
+        $this->assertSame($newPlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('applied', $order->fresh()->status);
+
+        $downgradePlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'price' => '10000.00',
+            'billing_cycle' => $currentPlan->billing_cycle,
+            'currency' => $currentPlan->currency,
+        ]);
+        $invoiceCount = Invoice::query()->count();
+        $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'plan_uuid' => $downgradePlan->uuid,
+        ])->assertRedirect()->assertSessionHas('success');
+
+        $this->assertSame($downgradePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame($invoiceCount, Invoice::query()->count());
+        $this->assertGreaterThan(0, (float) CustomerCreditEntry::query()
+            ->where('subscription_id', $subscription->id)->sum('amount'));
+    }
+
+    public function test_platform_account_subscription_keeps_code_generation_in_approved_flow(): void
+    {
+        $partner = $this->partner();
+        [$client] = $this->registerClient($partner);
+        $plan = Plan::factory()->create(['price' => '10000.00']);
+        $plan->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $this->actingAs($partner)->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'plan_uuid' => $plan->uuid,
+        ])->assertSessionHasNoErrors();
+        $invoice = Invoice::query()->latest('id')->firstOrFail();
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $invoice->balance,
+            'currency' => $invoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'PLATFORM-SUBSCRIPTION-PAYMENT',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $invoice->id,
+            'amount' => $invoice->balance,
+        ]], $partner);
+
+        $subscription = $client->subscriptions()->sole();
+        $this->actingAs($partner)->get(route('partner.activation-codes'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.0.licensing_mode', 'platform_account')
+            ->where('subscriptions.0.can_generate_activation_code', false)
+            ->where('subscriptions.0.customer_portal_url', route('portal.licenses.index'))
+            ->where('subscriptions.0.unavailable_reason', 'Use the approved product platform-account flow to issue an installation code.'));
+        $this->post(route('partner.subscriptions.activation-code', $subscription->uuid))
+            ->assertSessionHasErrors('activation_code');
     }
 }

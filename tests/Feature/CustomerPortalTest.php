@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Enums\UserRole;
+use App\Domain\Finance\Services\InvoiceManager;
 use App\Models\Customer;
+use App\Models\CustomerCreditEntry;
 use App\Models\Invoice;
 use App\Models\LicenseActivationCode;
 use App\Models\LicenseInstallation;
@@ -13,6 +15,7 @@ use App\Models\Plan;
 use App\Models\Product;
 use App\Models\SoftwareLicense;
 use App\Models\Subscription;
+use App\Models\SubscriptionPlanChangeOrder;
 use App\Models\SubscriptionEntitlement;
 use App\Models\SupportTicket;
 use App\Models\User;
@@ -392,6 +395,65 @@ final class CustomerPortalTest extends TestCase
         $this->assertSame('cancelled', $subscription->fresh()->status->value);
         $this->assertDatabaseHas('subscriptions', ['id' => $subscription->id, 'status' => 'cancelled']);
         $this->assertDatabaseHas('subscription_changes', ['subscription_id' => $subscription->id, 'change_type' => 'cancelled']);
+    }
+
+    public function test_customer_plan_change_waits_for_payment_and_downgrade_records_credit(): void
+    {
+        [$user, $customer] = $this->account('plan-change@example.com', 'KBT-CUS-000044');
+        $currentPlan = Plan::query()->where('slug', 'basic')->firstOrFail();
+        $upgradePlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'price' => number_format((float) $currentPlan->price + 10000, 2, '.', ''),
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => $currentPlan->billing_cycle,
+        ]);
+        $subscription = Subscription::factory()->create([
+            'customer_id' => $customer->id,
+            'product_id' => $currentPlan->product_id,
+            'plan_id' => $currentPlan->id,
+            'status' => 'active',
+            'starts_at' => now()->subDays(10),
+            'ends_at' => now()->addDays(20),
+            'price' => $currentPlan->price,
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => $currentPlan->billing_cycle,
+            'created_by' => $user->id,
+        ]);
+
+        $this->actingAs($user)->put(route('portal.services.update', $subscription), [
+            'plan_uuid' => $upgradePlan->uuid,
+            'auto_renew' => true,
+        ])->assertRedirect();
+        $invoice = Invoice::query()->latest('id')->firstOrFail();
+        $order = SubscriptionPlanChangeOrder::query()->sole();
+        $this->assertSame($currentPlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('pending', $order->status);
+
+        $this->get(route('portal.services.edit', $subscription))->assertInertia(fn (Assert $page) => $page
+            ->where('service.can_change_plan', false)
+            ->where('service.pending_plan_change.invoice_uuid', $invoice->uuid)
+            ->where('service.pending_plan_change.can_cancel', true));
+
+        app(InvoiceManager::class)->payment($invoice, [
+            'amount' => $invoice->balance,
+            'method' => 'bank_transfer',
+            'reference' => 'CUSTOMER-PLAN-CHANGE-PAYMENT',
+            'paid_at' => now(),
+        ], $user);
+        $this->assertSame($upgradePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('applied', $order->fresh()->status);
+
+        $invoiceCount = Invoice::query()->count();
+        $this->put(route('portal.services.update', $subscription), [
+            'plan_uuid' => $currentPlan->uuid,
+            'auto_renew' => false,
+        ])->assertRedirect()->assertSessionHas('success');
+
+        $this->assertSame($currentPlan->id, $subscription->fresh()->plan_id);
+        $this->assertFalse($subscription->fresh()->auto_renew);
+        $this->assertSame($invoiceCount, Invoice::query()->count());
+        $this->assertGreaterThan(0, (float) CustomerCreditEntry::query()
+            ->where('subscription_id', $subscription->id)->sum('amount'));
     }
 
     public function test_service_form_separates_products_and_plans_and_exposes_database_features(): void

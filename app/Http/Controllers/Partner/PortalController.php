@@ -14,6 +14,7 @@ use App\Domain\Partners\PartnerClientNotifications;
 use App\Domain\Partners\PartnerQualificationService;
 use App\Domain\Partners\ClientInvitationService;
 use App\Domain\Subscriptions\Services\SubscriptionService;
+use App\Domain\Subscriptions\Services\SubscriptionPlanChangeService;
 use App\Domain\Support\Services\SupportTicketService;
 use App\Enums\CustomerStatus;
 use App\Enums\CustomerType;
@@ -219,26 +220,93 @@ class PortalController extends Controller
 
     public function subscriptions(Request $request)
     {
+        $subscriptions = Subscription::whereIn('customer_id', $this->clients($request)->select('id'))
+            ->with([
+                'customer:id,name,email',
+                'product:id,name,licensing_mode',
+                'plan:id,name',
+                'license:id,subscription_id,status',
+                'license.activationCodes:id,software_license_id,status,created_at',
+                'planChangeOrders' => fn ($query) => $query->where('status', 'pending')
+                    ->whereHas('invoice', fn ($invoice) => $invoice->whereNotIn('status', ['cancelled', 'refunded']))
+                    ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency'),
+            ])
+            ->latest()
+            ->paginate(20, ['id', 'uuid', 'customer_id', 'product_id', 'plan_id', 'invoice_id', 'subscription_number', 'status', 'starts_at', 'ends_at', 'metadata']);
+        $plansByProduct = Plan::publiclyAvailable()
+            ->whereNotNull('price')
+            ->whereIn('product_id', $subscriptions->getCollection()->pluck('product_id')->unique())
+            ->get(['id', 'uuid', 'name', 'product_id', 'price', 'currency', 'billing_cycle'])
+            ->groupBy('product_id');
+
         return Inertia::render('Partner/Subscriptions', [
-            'subscriptions' => Subscription::whereIn('customer_id', $this->clients($request)->select('id'))
-                ->with(['customer:id,name,email', 'product:id,name,licensing_mode', 'plan:id,name',
-                    'license:id,subscription_id,status', 'license.activationCodes:id,software_license_id,status,created_at'])
-                ->latest()->paginate(20, ['id', 'uuid', 'customer_id', 'product_id', 'plan_id', 'invoice_id', 'subscription_number', 'status', 'starts_at', 'ends_at'])
-                ->through(fn (Subscription $subscription) => [
+            'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct): array {
+                $pendingPlanChange = $subscription->planChangeOrders->first();
+
+                return [
                     'uuid' => $subscription->uuid,
                     'customer' => ['name' => $subscription->customer->name, 'email' => $subscription->customer->email],
-                    'product' => ['name' => $subscription->product->name],
+                    'product' => ['name' => $subscription->product->name, 'licensing_mode' => $subscription->product->licensing_mode],
                     'plan' => ['name' => $subscription->plan->name],
                     'subscription_number' => $subscription->subscription_number,
                     'status' => $subscription->status->value,
                     'starts_at' => $subscription->starts_at?->toIso8601String(),
                     'ends_at' => $subscription->ends_at?->toIso8601String(),
+                    'customer_portal_url' => route('portal.licenses.index'),
                     'can_generate_activation_code' => in_array($subscription->status->value, ['active', 'grace'], true)
                         && $subscription->license?->status === 'active'
                         && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
                     'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) => $code->status === 'issued') ?? false,
-                ]),
+                    'can_change_plan' => $subscription->status->value === 'active'
+                        && $request->user()->can('partner.subscription.create')
+                        && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
+                        && $pendingPlanChange === null,
+                    'available_plans' => $plansByProduct->get($subscription->product_id, collect())
+                        ->reject(fn (Plan $plan) => $plan->id === $subscription->plan_id
+                            || $plan->currency !== $subscription->currency
+                            || $plan->billing_cycle !== $subscription->billing_cycle)
+                        ->map(fn (Plan $plan) => [
+                            'uuid' => $plan->uuid,
+                            'name' => $plan->name,
+                            'price' => $plan->price,
+                            'currency' => $plan->currency,
+                            'billing_cycle' => $plan->billing_cycle->value,
+                        ])->values(),
+                    'pending_plan_change' => $pendingPlanChange ? [
+                        'invoice_uuid' => $pendingPlanChange->invoice->uuid,
+                        'invoice_number' => $pendingPlanChange->invoice->invoice_number,
+                        'status' => $pendingPlanChange->invoice->status->value,
+                        'balance' => $pendingPlanChange->invoice->balance,
+                        'currency' => $pendingPlanChange->invoice->currency,
+                        'can_cancel' => (float) $pendingPlanChange->invoice->amount_paid === 0.0,
+                    ] : null,
+                ];
+            }),
         ]);
+    }
+
+    public function changeSubscriptionPlan(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes)
+    {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        $data = $request->validate(['plan_uuid' => ['required', 'uuid']]);
+        $plan = Plan::publiclyAvailable()
+            ->whereNotNull('price')
+            ->where('product_id', $subscription->product_id)
+            ->where('uuid', $data['plan_uuid'])
+            ->firstOrFail();
+        $invoice = $changes->request($subscription, $plan, $request->user());
+
+        return $invoice
+            ? redirect()->route('partner.invoices.show', $invoice->uuid)->with('success', 'Plan-change invoice prepared. The new plan takes effect after full payment is verified.')
+            : back()->with('success', 'Plan changed. Any prorated downgrade credit has been added to the client account.');
+    }
+
+    public function cancelSubscriptionPlanChange(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes)
+    {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        $changes->cancel($subscription, $request->user());
+
+        return back()->with('success', 'Unpaid plan-change invoice cancelled. The current plan remains active.');
     }
 
     public function resendActivationCode(
@@ -314,6 +382,7 @@ class PortalController extends Controller
                 'status' => $subscription->status->value,
                 'licensing_mode' => $subscription->product->licensing_mode,
                 'customer_has_email' => filled($subscription->customer->email),
+                'customer_portal_url' => route('portal.licenses.index'),
                 'can_generate_activation_code' => $subscription->license?->status === 'active'
                     && in_array($subscription->product->licensing_mode, ['direct', 'hybrid'], true),
                 'unavailable_reason' => $subscription->license?->status !== 'active'

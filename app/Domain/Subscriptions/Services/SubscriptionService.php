@@ -89,9 +89,9 @@ final readonly class SubscriptionService
         });
     }
 
-    public function changePlan(Subscription $subscription, Plan $newPlan, User $actor, ?CarbonInterface $effectiveAt = null): array
+    public function changePlan(Subscription $subscription, Plan $newPlan, User $actor, ?CarbonInterface $effectiveAt = null, ?array $amounts = null): array
     {
-        return DB::transaction(function () use ($subscription, $newPlan, $actor, $effectiveAt): array {
+        return DB::transaction(function () use ($subscription, $newPlan, $actor, $effectiveAt, $amounts): array {
             $subscription = Subscription::query()->lockForUpdate()->findOrFail($subscription->id);
             $effectiveAt ??= now();
             if (array_key_exists('selected_packages', $subscription->metadata ?? [])) {
@@ -104,7 +104,7 @@ final readonly class SubscriptionService
                 throw ValidationException::withMessages(['plan_id' => 'A custom-priced plan requires a separately negotiated subscription.']);
             }
             $oldPlan = $subscription->plan;
-            $amounts = $this->proration->calculate($subscription, $newPlan, $effectiveAt);
+            $amounts = $amounts ?? $this->proration->calculate($subscription, $newPlan, $effectiveAt);
             $before = $this->state($subscription);
             $type = (float) $newPlan->price >= (float) $subscription->price ? 'upgraded' : 'downgraded';
             $subscription->update(['plan_id' => $newPlan->id, 'price' => $newPlan->price, 'currency' => $newPlan->currency, 'billing_cycle' => $newPlan->billing_cycle]);

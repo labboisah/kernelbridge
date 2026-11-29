@@ -63,6 +63,8 @@ Route::prefix('partner')->name('partner.')->middleware(['auth', 'two_factor', 'v
     Route::get('/clients/{customer}/subscriptions/create', [$controller, 'createCustomerSubscription'])->middleware('permission:partner.subscription.create')->name('customers.subscriptions.create');
     Route::get('/subscriptions', [$controller, 'subscriptions'])->middleware('permission:partner.subscription.view')->name('subscriptions');
     Route::post('/subscriptions/{subscription:uuid}/activation-code', [$controller, 'resendActivationCode'])->middleware(['permission:partner.license.view', 'throttle:5,1'])->name('subscriptions.activation-code');
+    Route::post('/subscriptions/{subscription:uuid}/plan-change', [$controller, 'changeSubscriptionPlan'])->middleware(['permission:partner.subscription.create', 'throttle:10,1'])->name('subscriptions.plan-change');
+    Route::post('/subscriptions/{subscription:uuid}/plan-change/cancel', [$controller, 'cancelSubscriptionPlanChange'])->middleware('permission:partner.subscription.create')->name('subscriptions.plan-change.cancel');
     Route::get('/activation-codes', [$controller, 'activationCodes'])->middleware('permission:partner.license.view')->name('activation-codes');
     Route::get('/invoices', [$controller, 'invoices'])->middleware('permission:partner.invoice.view')->name('invoices');
     Route::post('/invoices', [$controller, 'storeInvoice'])->middleware(['permission:partner.invoice.create', 'throttle:10,1'])->name('invoices.store');
@@ -139,6 +141,7 @@ Route::middleware(['auth', 'two_factor', 'verified'])->group(function (): void {
         Route::post('/services', [CustomerPortalController::class, 'storeService'])->middleware('permission:portal.services.create')->name('services.store');
         Route::get('/services/{subscription:uuid}/edit', [CustomerPortalController::class, 'editService'])->middleware('permission:portal.services.update')->name('services.edit');
         Route::put('/services/{subscription:uuid}', [CustomerPortalController::class, 'updateService'])->middleware('permission:portal.services.update')->name('services.update');
+        Route::post('/services/{subscription:uuid}/plan-change/cancel', [CustomerPortalController::class, 'cancelServicePlanChange'])->middleware('permission:portal.services.update')->name('services.plan-change.cancel');
         Route::post('/services/{subscription:uuid}/suspend', [CustomerPortalController::class, 'suspendService'])->middleware('permission:portal.services.suspend')->name('services.suspend');
         Route::delete('/services/{subscription:uuid}', [CustomerPortalController::class, 'destroyService'])->middleware('permission:portal.services.delete')->name('services.destroy');
         Route::post('/licenses/{subscription:uuid}/preview', [LicensePurchaseController::class, 'preview'])->middleware('permission:portal.licenses.manage')->name('licenses.preview');

@@ -57,6 +57,11 @@ final class Subscription extends Model
         return $this->hasMany(SubscriptionChange::class)->latest('effective_at');
     }
 
+    public function planChangeOrders(): HasMany
+    {
+        return $this->hasMany(SubscriptionPlanChangeOrder::class);
+    }
+
     public function entitlements(): HasMany
     {
         return $this->hasMany(SubscriptionEntitlement::class);

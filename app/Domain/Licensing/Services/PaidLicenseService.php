@@ -8,6 +8,7 @@ use App\Enums\InvoiceStatus;
 use App\Models\Invoice;
 use App\Models\Subscription;
 use App\Models\SubscriptionPackageOrder;
+use App\Models\SubscriptionPlanChangeOrder;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
@@ -21,6 +22,12 @@ final readonly class PaidLicenseService
             return;
         }
         DB::transaction(function () use ($invoice, $actor): void {
+            $planChangeOrder = SubscriptionPlanChangeOrder::query()->where('invoice_id', $invoice->id)->first();
+            if ($planChangeOrder) {
+                app(\App\Domain\Subscriptions\Services\SubscriptionPlanChangeService::class)->fulfil($planChangeOrder, $actor);
+
+                return;
+            }
             $order = SubscriptionPackageOrder::query()->where('invoice_id', $invoice->id)->first();
             if ($order) {
                 app(PackageChangeService::class)->fulfil($order, $actor);

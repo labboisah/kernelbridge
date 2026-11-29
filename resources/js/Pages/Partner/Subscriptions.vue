@@ -7,6 +7,8 @@ import { ref } from 'vue';
 defineProps({ subscriptions: Object });
 const date = value => value ? new Date(value).toLocaleDateString() : 'Not set';
 const processing = ref(null);
+const activePlanChange = ref(null);
+const selectedPlans = ref({});
 const generateActivationCode = subscription => {
     const delivery = subscription.customer.email ? ' and email it to the client' : '';
     const message = subscription.has_issued_activation_code
@@ -27,6 +29,30 @@ const copy = async code => {
     }
 };
 const dateTime = value => value ? new Date(value).toLocaleString() : 'Not set';
+const copyCustomerPortalLink = async url => {
+    try {
+        await navigator.clipboard.writeText(url);
+    } catch {
+        alert(`Copy and share this customer portal link: ${url}`);
+    }
+};
+const changePlan = subscription => {
+    const planUuid = selectedPlans.value[subscription.uuid];
+    if (!planUuid || !confirm('Prepare an invoice for this plan change? The new plan will take effect after full payment is verified.')) return;
+    processing.value = subscription.uuid;
+    router.post(route('partner.subscriptions.plan-change', subscription.uuid), { plan_uuid: planUuid }, {
+        preserveScroll: true,
+        onFinish: () => { processing.value = null; },
+    });
+};
+const cancelPlanChange = subscription => {
+    if (!confirm('Cancel this unpaid plan-change invoice? The current plan will remain active.')) return;
+    processing.value = subscription.uuid;
+    router.post(route('partner.subscriptions.plan-change.cancel', subscription.uuid), {}, {
+        preserveScroll: true,
+        onFinish: () => { processing.value = null; },
+    });
+};
 </script>
 
 <template>
@@ -54,9 +80,34 @@ const dateTime = value => value ? new Date(value).toLocaleString() : 'Not set';
                 <p class="mt-2 text-sm text-slate-600">{{ subscription.subscription_number }} · {{ subscription.plan.name }} · {{ subscription.status }}</p>
                 <p class="mt-2 text-sm text-slate-600">Starts {{ date(subscription.starts_at) }} · Ends {{ date(subscription.ends_at) }}</p>
                 <p v-if="subscription.can_generate_activation_code && !subscription.customer.email" class="mt-2 text-sm text-amber-700">No client email is on file; the generated code will only be shown here.</p>
+                <div v-if="subscription.product.licensing_mode === 'platform_account'" class="mt-3 text-sm text-violet-800">
+                    <p>Share the customer portal link with the client; they must sign in to approve the product account.</p>
+                    <button type="button" class="mt-1 font-semibold underline" @click="copyCustomerPortalLink(subscription.customer_portal_url)">Copy customer portal link</button>
+                </div>
                 <button v-if="subscription.can_generate_activation_code" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
                     {{ processing === subscription.uuid ? 'Generating code...' : (subscription.has_issued_activation_code ? (subscription.customer.email ? 'Generate and re-email code' : 'Generate replacement code') : (subscription.customer.email ? 'Generate and email code' : 'Generate installation code')) }}
                 </button>
+                <section v-if="subscription.pending_plan_change" class="mt-4 rounded-lg bg-amber-50 p-4 text-sm">
+                    <p>Pending plan change · invoice {{ subscription.pending_plan_change.invoice_number }} · balance {{ subscription.pending_plan_change.currency }} {{ subscription.pending_plan_change.balance }}</p>
+                    <div class="mt-2 flex flex-wrap gap-4">
+                        <Link :href="route('partner.invoices.show', subscription.pending_plan_change.invoice_uuid)" class="font-bold text-cyan-800 underline">View invoice</Link>
+                        <button v-if="subscription.pending_plan_change.can_cancel" type="button" class="font-bold text-red-700 underline disabled:opacity-50" :disabled="processing === subscription.uuid" @click="cancelPlanChange(subscription)">Cancel unpaid change</button>
+                    </div>
+                </section>
+                <div v-else-if="subscription.can_change_plan && subscription.available_plans.length" class="mt-4">
+                    <button type="button" class="rounded-lg border border-cyan-700 px-4 py-2 text-sm font-bold text-cyan-800" @click="activePlanChange = activePlanChange === subscription.uuid ? null : subscription.uuid">Change plan</button>
+                    <form v-if="activePlanChange === subscription.uuid" class="mt-3 flex flex-wrap items-end gap-3" @submit.prevent="changePlan(subscription)">
+                        <label class="min-w-56 flex-1 text-sm font-semibold">New plan
+                            <select v-model="selectedPlans[subscription.uuid]" class="mt-1 w-full rounded-lg border-slate-300">
+                                <option value="">Choose a plan</option>
+                                <option v-for="plan in subscription.available_plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} · {{ plan.currency }} {{ plan.price }} / {{ plan.billing_cycle }}</option>
+                            </select>
+                        </label>
+                        <button type="submit" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid || !selectedPlans[subscription.uuid]">
+                            {{ processing === subscription.uuid ? 'Preparing invoice...' : 'Prepare plan-change invoice' }}
+                        </button>
+                    </form>
+                </div>
             </article>
             <p v-if="!subscriptions.data.length" class="rounded-xl bg-white p-5 text-slate-600">No client subscriptions yet.</p>
         </div>

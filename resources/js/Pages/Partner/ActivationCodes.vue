@@ -34,6 +34,13 @@ const copy = async code => {
         alert('Select and copy the activation code manually.');
     }
 };
+const copyCustomerPortalLink = async url => {
+    try {
+        await navigator.clipboard.writeText(url);
+    } catch {
+        alert(`Copy and share this customer portal link: ${url}`);
+    }
+};
 </script>
 
 <template>
@@ -63,6 +70,10 @@ const copy = async code => {
                         <p class="mt-1 text-sm capitalize text-slate-600">{{ subscription.subscription_number }} · {{ subscription.status.replaceAll('_', ' ') }}</p>
                         <p v-if="!subscription.customer_has_email && subscription.can_generate_activation_code" class="mt-1 text-sm text-amber-700">No client email is on file; the generated code will only be shown here.</p>
                         <p v-else-if="!subscription.can_generate_activation_code" class="mt-1 text-sm text-amber-700">{{ subscription.unavailable_reason }}</p>
+                        <div v-if="subscription.licensing_mode === 'platform_account'" class="mt-2 text-sm text-violet-800">
+                            <p>Share the customer portal link with the client; they must sign in to approve the product account.</p>
+                            <button type="button" class="mt-1 font-semibold underline" @click="copyCustomerPortalLink(subscription.customer_portal_url)">Copy customer portal link</button>
+                        </div>
                     </div>
                     <button v-if="subscription.can_generate_activation_code" type="button" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
                         {{ actionLabel(subscription) }}

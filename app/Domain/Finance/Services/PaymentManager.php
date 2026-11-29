@@ -10,6 +10,7 @@ use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Subscription;
 use App\Models\SubscriptionPackageOrder;
+use App\Models\SubscriptionPlanChangeOrder;
 use App\Models\User;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -96,10 +97,11 @@ final readonly class PaymentManager
             app(\App\Domain\Partners\PartnerPointsService::class)->reverseRedemption($payment);
             foreach ($payment->allocations as $allocation) {
                 $order = SubscriptionPackageOrder::query()->where('invoice_id', $allocation->invoice_id)->first();
+                $planChangeOrder = SubscriptionPlanChangeOrder::query()->where('invoice_id', $allocation->invoice_id)->first();
                 $subscriptionIds = Subscription::query()->where('invoice_id', $allocation->invoice_id)->pluck('id');
-                if ($order || CustomerCreditEntry::query()->whereIn('subscription_id', $subscriptionIds)->exists()
+                if ($order || $planChangeOrder || CustomerCreditEntry::query()->whereIn('subscription_id', $subscriptionIds)->exists()
                     || CustomerCreditEntry::query()->where('invoice_id', $allocation->invoice_id)->exists()) {
-                    throw ValidationException::withMessages(['payment' => 'This invoice has package adjustments or credit. Reconcile its credit ledger before a cash refund.']);
+                    throw ValidationException::withMessages(['payment' => 'This invoice has a subscription change or credit. Reconcile the subscription history before a cash refund.']);
                 }
                 $invoice = Invoice::query()->lockForUpdate()->findOrFail($allocation->invoice_id);
                 $this->reverseInvoice($invoice, $this->minor($allocation->amount));

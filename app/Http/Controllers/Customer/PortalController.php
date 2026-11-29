@@ -16,6 +16,7 @@ use App\Domain\Licensing\Services\PackagePurchaseService;
 use App\Domain\Licensing\Services\PlatformAccountLinkService;
 use App\Domain\Security\Contracts\FileScanner;
 use App\Domain\Subscriptions\Services\SubscriptionService;
+use App\Domain\Subscriptions\Services\SubscriptionPlanChangeService;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Customer\StorePaymentRequest;
 use App\Http\Requests\Customer\StoreServiceRequest;
@@ -185,26 +186,64 @@ final class PortalController extends Controller
     {
         $this->ownedSubscription($request, $subscription);
         $subscription->load(['customer:id,name', 'product:id,name,code', 'plan:id,uuid,name']);
-        $plans = Plan::query()->publiclyAvailable()->where('product_id', $subscription->product_id)->whereNotNull('price')->with(['product:id,uuid,name,code', 'features', 'limits'])->get();
+        $plans = Plan::query()->publiclyAvailable()
+            ->where('product_id', $subscription->product_id)
+            ->whereNotNull('price')
+            ->where('currency', $subscription->currency)
+            ->where('billing_cycle', $subscription->billing_cycle->value)
+            ->with(['product:id,uuid,name,code', 'features', 'limits'])
+            ->get();
+        $pendingPlanChange = $subscription->planChangeOrders()
+            ->where('status', 'pending')
+            ->whereHas('invoice', fn ($query) => $query->whereNotIn('status', ['cancelled', 'refunded']))
+            ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency')
+            ->first();
 
         return Inertia::render('Customer/Services/Edit', [
-            'service' => [...$this->serviceData($subscription), 'customer' => $subscription->customer->name],
+            'service' => [
+                ...$this->serviceData($subscription),
+                'customer' => $subscription->customer->name,
+                'can_change_plan' => $subscription->status->value === 'active'
+                    && $subscription->product->code !== 'MEDIFLOW'
+                    && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
+                    && $pendingPlanChange === null,
+                'pending_plan_change' => $pendingPlanChange ? [
+                    'invoice_uuid' => $pendingPlanChange->invoice->uuid,
+                    'invoice_number' => $pendingPlanChange->invoice->invoice_number,
+                    'status' => $pendingPlanChange->invoice->status->value,
+                    'balance' => $pendingPlanChange->invoice->balance,
+                    'currency' => $pendingPlanChange->invoice->currency,
+                    'can_cancel' => (float) $pendingPlanChange->invoice->amount_paid === 0.0,
+                ] : null,
+            ],
             'plans' => $plans->map(fn (Plan $plan) => $this->planData($plan)),
         ]);
     }
 
-    public function updateService(UpdateServiceRequest $request, Subscription $subscription, SubscriptionService $service): RedirectResponse
+    public function updateService(UpdateServiceRequest $request, Subscription $subscription, SubscriptionPlanChangeService $changes): RedirectResponse
     {
         $this->ownedSubscription($request, $subscription);
         $plan = Plan::query()->publiclyAvailable()->where('product_id', $subscription->product_id)->whereNotNull('price')->where('uuid', $request->validated('plan_uuid'))->firstOrFail();
-        $message = 'Service preferences updated.';
-        if ($plan->id !== $subscription->plan_id) {
-            $result = $service->changePlan($subscription, $plan, $request->user());
-            $message = sprintf('Plan changed. Prorated adjustment: %s %s.', $subscription->currency, $result['net_amount']);
+        if ($plan->id === $subscription->plan_id) {
+            $subscription->update(['auto_renew' => $request->boolean('auto_renew')]);
+
+            return back()->with('success', 'Service preferences updated.');
         }
+
+        $invoice = $changes->request($subscription, $plan, $request->user());
         $subscription->update(['auto_renew' => $request->boolean('auto_renew')]);
 
-        return back()->with('success', $message);
+        return $invoice
+            ? redirect()->route('portal.invoices.show', $invoice)->with('success', 'Plan-change invoice prepared. The new plan takes effect after full payment is verified.')
+            : back()->with('success', 'Plan changed. Any prorated downgrade credit has been added to your account.');
+    }
+
+    public function cancelServicePlanChange(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes): RedirectResponse
+    {
+        $this->ownedSubscription($request, $subscription);
+        $changes->cancel($subscription, $request->user());
+
+        return back()->with('success', 'Unpaid plan-change invoice cancelled. Your current plan remains active.');
     }
 
     public function approvePlatformAccountLink(Request $request, LicensePlatformAccountLink $link, PlatformAccountLinkService $links): RedirectResponse
@@ -561,7 +600,7 @@ final class PortalController extends Controller
     private function serviceData(Subscription $item): array
     {
         return ['uuid' => $item->uuid, 'number' => $item->subscription_number, 'status' => $item->status->value,
-            'product' => $item->product?->name, 'plan_uuid' => $item->plan?->uuid, 'plan' => $item->plan?->name,
+            'product' => $item->product?->name, 'product_code' => $item->product?->code, 'plan_uuid' => $item->plan?->uuid, 'plan' => $item->plan?->name,
             'price' => $item->price, 'currency' => $item->currency, 'billing_cycle' => $item->billing_cycle->value,
             'auto_renew' => $item->auto_renew];
     }
