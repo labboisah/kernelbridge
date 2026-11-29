@@ -63,7 +63,13 @@ final class PartnerClientNotifications
         }
     }
 
-    public function activationCode(Subscription $subscription, string $activationCode, CarbonInterface $expiresAt, bool $replaced): void
+    public function activationCode(
+        Subscription $subscription,
+        string $activationCode,
+        CarbonInterface $expiresAt,
+        bool $replaced,
+        bool $platformAccount = false,
+    ): void
     {
         $subscription->loadMissing(['customer', 'product']);
         if (! $subscription->customer->email) {
@@ -72,14 +78,32 @@ final class PartnerClientNotifications
             return;
         }
 
-        $message = "Your new {$subscription->product->name} installation activation code is {$activationCode}. It expires on ".$expiresAt->format('M j, Y H:i T').'. Keep this code private.';
+        $codePurpose = $platformAccount ? 'product platform-account activation' : 'installation activation';
+        $message = "Your new {$subscription->product->name} {$codePurpose} code is {$activationCode}. It expires on ".$expiresAt->format('M j, Y H:i T').'. Keep this code private.';
         if ($replaced) {
             $message .= ' Any unused previous code has been invalidated.';
         }
 
         Notification::route('mail', $subscription->customer->email)->notify(new PartnerClientMilestone(
-            'New installation activation code: '.$subscription->product->name,
+            ($platformAccount ? 'New platform-account activation code: ' : 'New installation activation code: ').$subscription->product->name,
             $message,
+            'View setup details',
+            route('portal.licenses.index'),
+        ));
+    }
+
+    public function licenseActivationKey(Subscription $subscription, string $licenseKey): void
+    {
+        $subscription->loadMissing(['customer', 'product']);
+        if (! $subscription->customer->email) {
+            Log::warning('Activation key email not sent: customer has no email.', ['customer_id' => $subscription->customer->id]);
+
+            return;
+        }
+
+        Notification::route('mail', $subscription->customer->email)->notify(new PartnerClientMilestone(
+            'Activation key: '.$subscription->product->name,
+            "Your reusable {$subscription->product->name} activation key is {$licenseKey}. Keep this key private. It remains valid until your subscription or license is deactivated.",
             'View setup details',
             route('portal.licenses.index'),
         ));

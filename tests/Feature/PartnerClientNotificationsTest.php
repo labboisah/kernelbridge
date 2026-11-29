@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
-use App\Domain\Finance\Services\PaymentManager;
 use App\Domain\Finance\Services\InvoiceManager;
+use App\Domain\Finance\Services\PaymentManager;
+use App\Domain\Licensing\Services\LicenseService;
 use App\Models\Customer;
 use App\Models\CustomerCreditEntry;
 use App\Models\Invoice;
 use App\Models\LicenseActivationCode;
+use App\Models\LicensePlatformAccountLink;
 use App\Models\PartnerApplication;
 use App\Models\PartnerClientInvitation;
 use App\Models\Plan;
@@ -21,6 +23,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
@@ -543,8 +546,98 @@ class PartnerClientNotificationsTest extends TestCase
             ->where('subscriptions.0.licensing_mode', 'platform_account')
             ->where('subscriptions.0.can_generate_activation_code', false)
             ->where('subscriptions.0.customer_portal_url', route('portal.licenses.index'))
-            ->where('subscriptions.0.unavailable_reason', 'Use the approved product platform-account flow to issue an installation code.'));
-        $this->post(route('partner.subscriptions.activation-code', $subscription->uuid))
-            ->assertSessionHasErrors('activation_code');
+            ->has('subscriptions.0.platform_account_links', 0));
+
+        $link = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $subscription->license->id,
+            'product_id' => $plan->product_id,
+            'business_uuid' => (string) Str::uuid(),
+            'status' => 'pending',
+        ]);
+        $this->actingAs($partner)->get(route('partner.activation-codes'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.0.platform_account_links.0.status', 'pending')
+            ->where('subscriptions.0.platform_account_links.0.can_generate_activation_code', false));
+        $this->post(route('partner.subscriptions.activation-code', $subscription->uuid), [
+            'platform_account_link_uuid' => $link->uuid,
+        ])->assertSessionHasErrors('platform_account_link_uuid');
+
+        $link->forceFill(['status' => 'approved', 'approved_by_user_id' => $partner->id, 'approved_at' => now()])->save();
+        $this->actingAs($partner)->get(route('partner.activation-codes'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.0.platform_account_links.0.status', 'approved')
+            ->where('subscriptions.0.platform_account_links.0.can_generate_activation_code', true));
+        $this->get(route('partner.subscriptions'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.platform_account_links.0.can_generate_activation_code', true));
+
+        Notification::fake();
+        $this->from(route('partner.activation-codes'))
+            ->post(route('partner.subscriptions.activation-code', $subscription->uuid), [
+                'platform_account_link_uuid' => $link->uuid,
+            ])->assertSessionHasNoErrors()
+            ->assertSessionHas('activation_code.type', 'platform_account')
+            ->assertSessionHas('activation_code.code');
+
+        $firstCode = LicenseActivationCode::query()->sole();
+        $this->assertSame('product_platform', $firstCode->entitlement_source);
+        $this->assertSame($link->id, $firstCode->license_platform_account_link_id);
+        $this->assertNull($firstCode->bound_installation_uuid);
+        $emailedCode = session('activation_code.code');
+        Notification::assertSentOnDemand(PartnerClientMilestone::class, function ($notification, $channels, AnonymousNotifiable $recipient) use ($client, $emailedCode) {
+            return ($recipient->routes['mail'] ?? null) === $client->email
+                && str_contains($notification->subject, 'platform-account activation code')
+                && str_contains($notification->message, $emailedCode);
+        });
+
+        $this->post(route('partner.subscriptions.activation-code', $subscription->uuid), [
+            'platform_account_link_uuid' => $link->uuid,
+        ])->assertSessionHasNoErrors();
+        $firstCode->refresh();
+        $replacement = LicenseActivationCode::query()->where('status', 'issued')->sole();
+        $this->assertSame('revoked', $firstCode->status);
+        $this->assertSame($firstCode->id, $replacement->replacement_of_id);
+        $this->assertSame($link->id, $replacement->license_platform_account_link_id);
+    }
+
+    public function test_partner_can_email_the_existing_legacy_activation_key(): void
+    {
+        $partner = $this->partner();
+        [$client] = $this->registerClient($partner, 'legacy-key-client@example.test');
+        $plan = Plan::factory()->create(['price' => '10000.00']);
+        $plan->product->forceFill(['licensing_mode' => 'legacy'])->save();
+        $this->actingAs($partner)->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'plan_uuid' => $plan->uuid,
+        ])->assertSessionHasNoErrors();
+
+        $invoice = Invoice::query()->latest('id')->firstOrFail();
+        $payment = app(PaymentManager::class)->create([
+            'customer_id' => $client->id,
+            'amount' => $invoice->balance,
+            'currency' => $invoice->currency,
+            'payment_method' => 'cash',
+            'transaction_reference' => 'LEGACY-ACTIVATION-KEY',
+            'payment_date' => today(),
+        ], $partner);
+        app(PaymentManager::class)->verify($payment, [[
+            'invoice_id' => $invoice->id,
+            'amount' => $invoice->balance,
+        ]], $partner);
+        $subscription = $client->subscriptions()->sole();
+        $licenseKey = app(LicenseService::class)->key($subscription->license);
+
+        Notification::fake();
+        $this->actingAs($partner)->get(route('partner.activation-codes'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.0.can_email_activation_key', true)
+            ->where('subscriptions.0.can_generate_activation_code', false));
+        $this->from(route('partner.activation-codes'))
+            ->post(route('partner.subscriptions.activation-code', $subscription->uuid))
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('activation_code.type', 'legacy')
+            ->assertSessionHas('activation_code.code', $licenseKey);
+
+        Notification::assertSentOnDemand(PartnerClientMilestone::class, fn ($notification, $channels, AnonymousNotifiable $recipient) =>
+            ($recipient->routes['mail'] ?? null) === $client->email
+            && str_contains($notification->subject, 'Activation key')
+            && str_contains($notification->message, $licenseKey));
+        $this->assertDatabaseCount('license_activation_codes', 0);
     }
 }
