@@ -396,6 +396,7 @@ final class InstallationActivationService
         $license = $installation->license;
         $subscription = $this->snapshots->refreshRevision($license->subscription);
         $items = $this->snapshots->items($subscription);
+        $configuration = app(PackageCatalog::class)->configuration($subscription);
         $framework = null;
         if (config('entitlement_framework.shadow_enabled') || config('entitlement_framework.snapshot_enabled')) {
             $shadow = app(EntitlementFrameworkShadowResolver::class)->resolve($installation, $items->all());
@@ -433,6 +434,9 @@ final class InstallationActivationService
                 : ($license->status !== 'active' ? (string) $license->status : 'expired'),
             'subscription_uuid' => $subscription->uuid,
             'plan' => ['uuid' => $subscription->plan->uuid, 'name' => $subscription->plan->name],
+            'primary_package' => data_get($subscription->metadata, 'primary_package'),
+            'selected_packages' => data_get($subscription->metadata, 'selected_packages', []),
+            'configuration' => $configuration,
             'expires_at' => $subscription->ends_at?->toIso8601String(),
             'grace_expires_at' => $subscription->grace_ends_at?->toIso8601String(),
             'entitlements' => $items->all(),

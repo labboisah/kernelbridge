@@ -84,6 +84,8 @@ Local state must not contain central database IDs. Use public UUIDs only.
 
 When the API provides a server-signed entitlement snapshot, clients must verify it with a pinned public key and bind it to the product code, public license and subscription UUIDs, status, expiry, and exact entitlement map before using the snapshot offline. A key identifier must be present for verification-key rotation. The local cache signature and the server signature are separate protections; clients must not treat an unsigned entitlement map as server-authenticated.
 
+Installation snapshots may also include signed `primary_package`, `selected_packages`, and `configuration` fields. `configuration` contains the platform's package, feature, and entitlement descriptions for display and setup; clients should preserve it with the verified subscription metadata. These optional fields are not runtime authorization keys: feature access must continue to use the signed entitlements or structured entitlement grants. Older snapshots may omit them.
+
 ## Activation Flow
 
 1. Load or create local state for the product code.

@@ -163,6 +163,15 @@ final class InstallationActivationServiceTest extends TestCase
     public function test_a_new_installation_credential_receives_a_signed_entitlement_snapshot(): void
     {
         [$product, $license] = $this->licenseFixture();
+        $license->subscription->update(['metadata' => [
+            'primary_package' => 'general_clinic',
+            'selected_packages' => ['general_clinic', 'pharmacy'],
+            'licensed_modules' => ['doctor', 'pharmacy'],
+            'package_prices' => [
+                ['key' => 'general_clinic', 'configuration' => ['key' => 'general_clinic', 'name' => 'General Clinic', 'features' => [['key' => 'doctor', 'name' => 'Doctor']]]],
+                ['key' => 'pharmacy', 'configuration' => ['key' => 'pharmacy', 'name' => 'Pharmacy', 'features' => [['key' => 'pharmacy', 'name' => 'Pharmacy']]]],
+            ],
+        ]]);
         $keyPair = sodium_crypto_sign_keypair();
         $publicKey = sodium_crypto_sign_publickey($keyPair);
         config([
@@ -179,6 +188,10 @@ final class InstallationActivationServiceTest extends TestCase
         $signedPayload = json_decode($activation['signed_entitlements']['payload_json'], true);
         $this->assertSame('direct', $signedPayload['licensing_mode']);
         $this->assertSame(1, $signedPayload['licensing_policy_revision']);
+        $this->assertSame('general_clinic', $signedPayload['primary_package']);
+        $this->assertSame(['general_clinic', 'pharmacy'], $signedPayload['selected_packages']);
+        $this->assertSame(['general_clinic', 'pharmacy'], array_column($signedPayload['configuration']['packages'], 'key'));
+        $this->assertSame(['doctor', 'pharmacy'], array_column($signedPayload['configuration']['features'], 'key'));
         $this->assertSame(
             'direct',
             LicenseInstallation::query()
