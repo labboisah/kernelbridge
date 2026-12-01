@@ -2,12 +2,14 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Domain\Subscriptions\Services\EntitlementService;
 use App\Domain\Subscriptions\Services\PlanEntitlementService;
 use App\Enums\UserRole;
 use App\Models\EntitlementCatalogRevision;
 use App\Models\EntitlementPlanMapping;
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Support\CanonicalJson;
 use Database\Seeders\PlanSeeder;
@@ -81,6 +83,40 @@ final class PlanManagementTest extends TestCase
         $this->actingAs($admin)->delete(route('admin.plans.destroy', $plan))->assertRedirect(route('admin.products.plans.index', $product));
         $this->assertDatabaseMissing('plans', ['id' => $plan->id]);
         $this->assertDatabaseHas('audit_logs', ['event' => 'plan.deleted', 'actor_id' => $admin->id]);
+    }
+
+    public function test_plan_entitlement_edits_refresh_existing_active_subscription_snapshots(): void
+    {
+        $admin = $this->administrator();
+        $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $plan = $product->subscriptionPlans()->where('slug', 'professional')->firstOrFail();
+        $subscription = Subscription::factory()->create([
+            'product_id' => $product->id,
+            'plan_id' => $plan->id,
+            'created_by' => $admin->id,
+            'metadata' => null,
+        ]);
+        app(EntitlementService::class)->snapshot($subscription, $plan);
+        $previousRevision = $subscription->fresh()->entitlement_revision;
+        $payload = $this->payload();
+        $payload['name'] = $plan->name;
+        $payload['slug'] = $plan->slug;
+        $payload['features'] = [];
+        $payload['limits'] = [
+            ['limit_key' => 'max_facilities', 'limit_name' => 'Facilities', 'limit_value' => '4', 'metadata' => []],
+            ['limit_key' => 'max_servers', 'limit_name' => 'Servers', 'limit_value' => '2', 'metadata' => []],
+        ];
+
+        $this->actingAs($admin)
+            ->put(route('admin.plans.update', $plan), $payload)
+            ->assertRedirect(route('admin.plans.show', $plan));
+
+        $activeEntitlements = $subscription->fresh()->entitlements()
+            ->whereNull('effective_until')
+            ->pluck('limit_value', 'feature_key');
+        $this->assertSame('4', $activeEntitlements->get('max_facilities'));
+        $this->assertSame('2', $activeEntitlements->get('max_servers'));
+        $this->assertGreaterThan($previousRevision, $subscription->fresh()->entitlement_revision);
     }
 
     public function test_public_pricing_page_only_displays_active_public_database_plans(): void

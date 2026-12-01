@@ -5,6 +5,7 @@ namespace App\Domain\Subscriptions\Services;
 use App\Domain\Audit\Contracts\AuditRecorder;
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\Subscription;
 use App\Models\User;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -12,7 +13,10 @@ use Illuminate\Validation\ValidationException;
 
 final readonly class PlanManager
 {
-    public function __construct(private AuditRecorder $audit) {}
+    public function __construct(
+        private AuditRecorder $audit,
+        private EntitlementService $entitlements,
+    ) {}
 
     /** @param array<string, mixed> $data */
     public function create(Product $product, array $data, User $actor): Plan
@@ -35,6 +39,7 @@ final readonly class PlanManager
             $plan->update(Arr::except($data, ['features', 'limits']));
             $plan->products()->syncWithoutDetaching([$plan->product_id]);
             $this->synchronizeEntitlements($plan, $data);
+            $this->refreshExistingSubscriptions($plan);
             $this->audit->record('plan.updated', $actor, ['plan_uuid' => $plan->uuid, 'product_uuid' => $plan->product->uuid, 'before' => $before, 'after' => $this->snapshot($plan)]);
 
             return $plan;
@@ -70,6 +75,21 @@ final readonly class PlanManager
         foreach (array_values($data['limits'] ?? []) as $limit) {
             $plan->limits()->create($limit);
         }
+    }
+
+    private function refreshExistingSubscriptions(Plan $plan): void
+    {
+        $plan->subscriptions()
+            ->whereIn('status', ['trial', 'active', 'grace'])
+            ->get()
+            ->each(function (Subscription $subscription) use ($plan): void {
+                $metadata = $subscription->metadata ?? [];
+                if (array_key_exists('licensed_entitlements', $metadata)) {
+                    return;
+                }
+
+                $this->entitlements->snapshot($subscription, $plan);
+            });
     }
 
     /** @return array<string, mixed> */
