@@ -95,6 +95,36 @@ final class McpOperatorTest extends TestCase
             );
     }
 
+    public function test_admin_can_create_an_entitlement_catalog_publisher_client(): void
+    {
+        $admin = $this->admin();
+        $product = Product::query()->where('code', 'MEDISPHERE')->firstOrFail();
+
+        $this->actingAs($admin)->post(route('admin.mcp.clients.store'), [
+            'product_uuid' => $product->uuid,
+            'preset' => 'entitlement_catalog_publisher',
+            'name' => 'MediSphere catalog publisher',
+            'credential_name' => 'server catalog publisher',
+            'rate_limit_per_minute' => 60,
+        ])->assertRedirect()->assertSessionHas('mcp_token');
+
+        $client = \App\Models\ApiClient::query()
+            ->where('product_id', $product->id)
+            ->where('name', 'MediSphere catalog publisher')
+            ->firstOrFail();
+
+        $this->assertSame(['licensing:entitlement-catalog:write'], $client->scopes);
+
+        $this->actingAs($admin)->get(route('admin.mcp.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Admin/Mcp/Index')
+                ->has('presets.entitlement_catalog_publisher')
+                ->where('clients.0.name', 'MediSphere catalog publisher')
+                ->where('clients.0.scopes.0', 'licensing:entitlement-catalog:write')
+            );
+    }
+
     public function test_admin_can_rotate_and_revoke_mcp_credentials(): void
     {
         $admin = $this->admin();

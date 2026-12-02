@@ -42,6 +42,11 @@ final class McpController extends Controller
             'description' => 'Allow the trusted product backend to link valid licenses and request installation codes.',
             'scopes' => ['licensing:account-link'],
         ],
+        'entitlement_catalog_publisher' => [
+            'label' => 'Entitlement catalog publisher',
+            'description' => 'Allow a product backend to publish its capability catalog to KernelBridge.',
+            'scopes' => ['licensing:entitlement-catalog:write'],
+        ],
     ];
 
     public function index(Request $request): Response
@@ -162,7 +167,8 @@ final class McpController extends Controller
 
     private function isManagedClient(ApiClient $client): bool
     {
-        return collect($client->scopes ?? [])->contains(fn (string $scope) => str_starts_with($scope, 'mcp:') || $scope === 'licensing:account-link');
+        return collect($client->scopes ?? [])->contains(fn (string $scope) => str_starts_with($scope, 'mcp:')
+            || in_array($scope, ['licensing:account-link', 'licensing:entitlement-catalog:write'], true));
     }
 
     private function parseAllowedIps(string $value): ?array
