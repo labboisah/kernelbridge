@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Plan;
 use App\Models\Product;
 use Database\Seeders\MarketLensPlanSeeder;
+use Database\Seeders\MediSphereProductSeeder;
 use Database\Seeders\PlanSeeder;
 use Database\Seeders\ProductSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -30,6 +31,37 @@ final class MarketLensPlanSeederTest extends TestCase
         $this->assertSame('hybrid', $product->licensing_mode);
         $this->assertSame('server', $product->runtime_type);
         $this->assertSame(0, $product->subscriptionPlans()->count());
+    }
+
+    public function test_medisphere_seeder_updates_existing_code_without_changing_its_slug(): void
+    {
+        $product = Product::factory()->create([
+            'code' => 'MEDISPHERE',
+            'slug' => 'medisphere',
+            'licensing_mode' => 'platform_account',
+            'runtime_type' => 'client',
+        ]);
+        $product->productFeatures()->create([
+            'name' => 'Custom facility reporting',
+            'sort_order' => 10,
+            'is_active' => true,
+        ]);
+
+        $this->seed(MediSphereProductSeeder::class);
+        $this->seed(MediSphereProductSeeder::class);
+
+        $products = Product::query()->where('code', 'MEDISPHERE')->get();
+        $this->assertCount(1, $products);
+        $this->assertSame('medisphere', $products->first()->slug);
+        $this->assertSame('hybrid', $products->first()->licensing_mode);
+        $this->assertSame('server', $products->first()->runtime_type);
+        $this->assertTrue($products->first()->productFeatures()->where('name', 'Custom facility reporting')->exists());
+        $this->assertSame(4, $products->first()->productFeatures()->whereIn('name', [
+            'Facility operations',
+            'Pharmacy workflows',
+            'Clinical and diagnostic workflows',
+            'Business synchronization',
+        ])->count());
     }
 
     public function test_it_seeds_the_approval_gated_marketlens_plans_and_feature_matrix(): void

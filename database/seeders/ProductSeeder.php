@@ -8,21 +8,20 @@ use Illuminate\Database\Seeder;
 
 final class ProductSeeder extends Seeder
 {
+    private const PRODUCT_SORT_ORDERS = [
+        'ALIGNEX' => 1,
+        'EDUNEXA' => 2,
+        'MEDIFLOW' => 3,
+        'MARKETLENS' => 5,
+        'STAYCONTROL' => 6,
+    ];
+
     public function run(): void
     {
         $products = [
             ['code' => 'ALIGNEX', 'name' => 'AlignEx', 'slug' => 'alignex', 'tagline' => 'AI-powered examination and assessment management.', 'short_description' => 'AI-powered examination and assessment management.', 'description' => 'AlignEx streamlines examination, assessment and CBT operations with dependable administration and decision-ready reporting.', 'industry' => 'Assessment', 'icon' => 'alignment', 'features' => ['Examination management', 'Assessment workflows', 'CBT operations', 'Performance reporting'], 'demo_url' => 'https://alignex.kernelbridge.com'],
             ['code' => 'EDUNEXA', 'name' => 'EduNexa', 'slug' => 'edunexa', 'tagline' => 'School and academy management platform.', 'short_description' => 'School and academy management platform.', 'description' => 'EduNexa helps schools and academies manage academic records, administration, finance and reporting from one secure platform.', 'industry' => 'Education', 'icon' => 'education', 'features' => ['Academic administration', 'Learner engagement', 'Finance workflows', 'Insightful reporting'], 'demo_url' => 'https://edunexa.kernelbridge.com'],
             ['code' => 'MEDIFLOW', 'name' => 'MediFlow', 'slug' => 'mediflow', 'tagline' => 'Healthcare and patient management platform.', 'short_description' => 'Healthcare and patient management platform.', 'description' => 'MediFlow connects patient records, billing, pharmacy, laboratory and staff workflows for coordinated healthcare operations.', 'industry' => 'Healthcare', 'icon' => 'healthcare', 'features' => ['Patient workflow coordination', 'Billing operations', 'Clinical support workflows', 'Care team collaboration'], 'demo_url' => 'https://mediflow.kernelbridge.com'],
-            [
-                'code' => 'MEDISPHERE', 'name' => 'MediSphere Server', 'slug' => 'medisphere-server',
-                'tagline' => 'Healthcare operations for connected facilities.',
-                'short_description' => 'Facility-based healthcare operations and business insights.',
-                'description' => 'MediSphere Server supports clinical, pharmacy, diagnostic and facility workflows with subscription-controlled capabilities.',
-                'industry' => 'Healthcare', 'icon' => 'healthcare',
-                'features' => ['Facility operations', 'Pharmacy workflows', 'Clinical and diagnostic workflows', 'Business synchronization'],
-                'licensing_mode' => 'hybrid', 'runtime_type' => 'server',
-            ],
             ['code' => 'MARKETLENS', 'name' => 'MarketLens', 'slug' => 'marketlens', 'tagline' => 'Sales, stock and business operations management.', 'short_description' => 'Sales, stock and business operations management.', 'description' => 'MarketLens brings sales, stock and business monitoring into a focused platform that gives owners clearer operational control.', 'industry' => 'Business / Retail', 'icon' => 'analytics', 'features' => ['Sales monitoring', 'Stock control', 'Business dashboards', 'Automated reporting'], 'demo_url' => 'https://marketlens.kernelbridge.com'],
             [
                 'code' => 'STAYCONTROL', 'name' => 'StayControl', 'slug' => 'staycontrol',
@@ -55,9 +54,16 @@ final class ProductSeeder extends Seeder
         ];
 
         foreach ($products as $index => $product) {
+            $attributes = [
+                ...$product,
+                'category' => $product['industry'],
+                'sort_order' => self::PRODUCT_SORT_ORDERS[$product['code']] ?? $index + 1,
+                'is_featured' => true,
+                'status' => ProductStatus::Active,
+            ];
             $model = Product::query()->updateOrCreate(
                 ['slug' => $product['slug']],
-                [...$product, 'category' => $product['industry'], 'sort_order' => $index + 1, 'is_featured' => true, 'status' => ProductStatus::Active],
+                $attributes,
             );
 
             $model->productFeatures()->delete();
@@ -73,5 +79,7 @@ final class ProductSeeder extends Seeder
                 $model->links()->create(['type' => 'demo', 'label' => 'Try demo', 'url' => $product['demo_url'], 'sort_order' => 1, 'is_active' => true]);
             }
         }
+
+        $this->call(MediSphereProductSeeder::class);
     }
 }
