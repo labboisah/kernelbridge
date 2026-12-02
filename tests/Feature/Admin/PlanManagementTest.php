@@ -151,6 +151,13 @@ final class PlanManagementTest extends TestCase
         $product = Product::query()->where('code', 'MEDIFLOW')->firstOrFail();
         $product->forceFill(['licensing_mode' => 'direct'])->save();
         $plan = $product->subscriptionPlans()->firstOrFail();
+        $this->actingAs($admin)
+            ->get(route('admin.products.plans.index', $product))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Admin/Plans/Index')
+                ->where('product.licensing_mode', 'direct')
+            );
         $catalog = EntitlementCatalogRevision::query()->create([
             'product_id' => $product->id,
             'schema_version' => 1,

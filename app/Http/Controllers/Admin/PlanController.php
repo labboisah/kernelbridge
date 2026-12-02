@@ -24,7 +24,11 @@ final class PlanController extends Controller
         $this->authorize('viewAny', Plan::class);
 
         return Inertia::render('Admin/Plans/Index', [
-            'product' => ['name' => $product->name, 'slug' => $product->slug],
+            'product' => [
+                'name' => $product->name,
+                'slug' => $product->slug,
+                'licensing_mode' => $product->licensing_mode,
+            ],
             'plans' => PlanResource::collection($product->subscriptionPlans()->with(['product', 'features', 'limits'])->get())->resolve(),
         ]);
     }
