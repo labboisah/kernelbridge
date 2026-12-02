@@ -5,6 +5,8 @@ namespace App\Domain\Licensing\Services;
 use App\Domain\Audit\Contracts\AuditRecorder;
 use App\Domain\Licensing\Exceptions\PlatformAccountLinkException;
 use App\Models\ApiClient;
+use App\Models\EntitlementCatalogRevision;
+use App\Models\EntitlementPlanMapping;
 use App\Models\LicenseActivationCode;
 use App\Models\LicenseInstallation;
 use App\Models\LicensePlatformAccountLink;
@@ -509,6 +511,31 @@ final class PlatformAccountLinkService
     {
         $license = $link->license()->with('subscription')->firstOrFail();
         $subscription = $license->subscription;
+        $product = $link->product()->firstOrFail();
+        $planEntitlements = null;
+        $planMappedProducts = array_map('strtoupper', (array) config('entitlement_framework.subscription_plan_products', []));
+        if ($subscription
+            && $link->status === 'approved'
+            && $product->licensing_mode === 'hybrid'
+            && $subscription->product_id === $product->id
+            && $subscription->plan()->value('product_id') === $product->id
+            && in_array(strtoupper((string) $product->code), $planMappedProducts, true)) {
+            $mapping = EntitlementPlanMapping::query()
+                ->where('plan_id', $subscription->plan_id)
+                ->with('catalogRevision')
+                ->orderByDesc('source_revision')
+                ->first();
+            $catalog = $mapping?->catalogRevision;
+            if ($mapping && $catalog?->product_id === $product->id) {
+                $planEntitlements = [
+                    'schema_version' => 1,
+                    'source' => 'product_platform',
+                    'catalog_revision' => $catalog->catalog_revision,
+                    'source_revision' => $mapping->source_revision,
+                    'grants' => $mapping->grants,
+                ];
+            }
+        }
 
         return [
             'uuid' => $link->uuid,
@@ -539,6 +566,7 @@ final class PlatformAccountLinkService
                     'enabled' => $entitlement->enabled,
                     'limit' => $entitlement->limit_value,
                 ])->values()->all() ?? [],
+            'entitlement_framework' => $planEntitlements,
             'requested_at' => $link->created_at?->toISOString(),
             'approved_at' => $link->approved_at?->toISOString(),
             'rejected_at' => $link->rejected_at?->toISOString(),

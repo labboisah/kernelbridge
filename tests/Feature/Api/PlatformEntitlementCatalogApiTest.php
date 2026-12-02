@@ -4,6 +4,7 @@ namespace Tests\Feature\Api;
 
 use App\Domain\Integration\Services\ApiCredentialService;
 use App\Models\ApiClient;
+use App\Models\EntitlementCatalogRevision;
 use App\Models\Product;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -13,6 +14,7 @@ final class PlatformEntitlementCatalogApiTest extends TestCase
     use RefreshDatabase;
 
     private const ENDPOINT = '/api/v1/platform/entitlement-catalogs';
+    private const READ_ENDPOINT = '/api/v1/platform/entitlement-catalog';
 
     public function test_it_publishes_catalogs_idempotently_and_rejects_revision_conflicts(): void
     {
@@ -94,6 +96,34 @@ final class PlatformEntitlementCatalogApiTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('error.code', 'insufficient_scope');
         $this->assertDatabaseCount('entitlement_catalog_revisions', 0);
+    }
+
+    public function test_account_link_scope_can_read_the_latest_catalog_but_not_write_it(): void
+    {
+        $product = Product::factory()->create();
+        $catalog = $this->catalog($product->code, 2);
+        EntitlementCatalogRevision::query()->create([
+            'product_id' => $product->id,
+            'schema_version' => 1,
+            'catalog_revision' => 2,
+            'catalog' => $catalog,
+            'catalog_digest' => str_repeat('a', 64),
+            'published_at' => now(),
+        ]);
+        /** @var ApiClient $client */
+        $client = app(ApiCredentialService::class)->createClient($product, 'Account link reader', [
+            'scopes' => ['licensing:account-link'],
+        ]);
+        $token = app(ApiCredentialService::class)->issue($client, 'catalog-reader')['token'];
+
+        $this->withToken($token)->getJson(self::READ_ENDPOINT)
+            ->assertOk()
+            ->assertJsonPath('data.product_code', $product->code)
+            ->assertJsonPath('data.catalog_revision', 2)
+            ->assertJsonPath('data.catalog.packages.0.key', 'core');
+        $this->withToken($token)->postJson(self::ENDPOINT, $this->catalog($product->code))
+            ->assertForbidden()
+            ->assertJsonPath('error.code', 'insufficient_scope');
     }
 
     /** @return array{product: Product, token: string} */

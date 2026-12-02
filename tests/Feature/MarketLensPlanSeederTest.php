@@ -22,6 +22,16 @@ final class MarketLensPlanSeederTest extends TestCase
         $this->assertSame(0, $product->subscriptionPlans()->whereIn('slug', ['basic', 'professional', 'enterprise'])->count());
     }
 
+    public function test_medisphere_is_seeded_as_hybrid_without_fabricated_commercial_plans(): void
+    {
+        $this->seed([ProductSeeder::class, PlanSeeder::class]);
+
+        $product = Product::query()->where('code', 'MEDISPHERE')->firstOrFail();
+        $this->assertSame('hybrid', $product->licensing_mode);
+        $this->assertSame('server', $product->runtime_type);
+        $this->assertSame(0, $product->subscriptionPlans()->count());
+    }
+
     public function test_it_seeds_the_approval_gated_marketlens_plans_and_feature_matrix(): void
     {
         $this->seed([ProductSeeder::class, PlanSeeder::class, MarketLensPlanSeeder::class]);

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Domain\Licensing\Services\EntitlementFrameworkShadowResolver;
+use App\Domain\Licensing\Services\PlatformAccountLinkService;
 use App\Models\ApiClient;
 use App\Models\Customer;
 use App\Models\EntitlementCatalogRevision;
@@ -91,6 +92,36 @@ final class EntitlementFrameworkShadowResolverTest extends TestCase
         self::assertSame(['records.export'], array_keys($result['grants']));
         self::assertArrayNotHasKey('records.view', $result['grants']);
         self::assertSame(['records.export'], $result['comparison']['added']);
+    }
+
+    public function test_medisphere_platform_link_resolves_plan_mapping_without_changing_snapshot_source(): void
+    {
+        config(['entitlement_framework.subscription_plan_products' => ['MEDISPHERE']]);
+        $setup = $this->installation('hybrid', withPlatformLink: true);
+        $setup['product']->forceFill(['code' => 'MEDISPHERE'])->save();
+        $this->publishCatalogAndDirectMapping($setup);
+
+        $result = app(EntitlementFrameworkShadowResolver::class)->resolve($setup['installation'], []);
+
+        self::assertSame('product_platform', $result['source']);
+        self::assertSame('resolved', $result['status']);
+        self::assertSame(3, $result['source_revision']);
+        self::assertSame(['records.view', 'records.export'], array_keys($result['grants']));
+    }
+
+    public function test_platform_account_link_view_exposes_the_read_only_plan_mapping(): void
+    {
+        config(['entitlement_framework.subscription_plan_products' => ['MEDISPHERE']]);
+        $setup = $this->installation('hybrid', withPlatformLink: true);
+        $setup['product']->forceFill(['code' => 'MEDISPHERE'])->save();
+        $this->publishCatalogAndDirectMapping($setup);
+
+        $link = app(PlatformAccountLinkService::class)->publicLink($setup['link']);
+
+        self::assertSame('product_platform', $link['entitlement_framework']['source']);
+        self::assertSame(1, $link['entitlement_framework']['catalog_revision']);
+        self::assertSame(3, $link['entitlement_framework']['source_revision']);
+        self::assertSame(['records.view', 'records.export'], array_keys($link['entitlement_framework']['grants']));
     }
 
     public function test_hybrid_installation_without_a_platform_binding_uses_only_its_direct_plan_mapping(): void

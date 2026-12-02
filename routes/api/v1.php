@@ -34,6 +34,10 @@ Route::middleware(['api.request_id', 'api.security', 'api.log', 'api.client', 'a
         Route::get('/{link}/installations', [PlatformAccountLinkController::class, 'installations'])->name('installations.index');
         Route::post('/{link}/installations/{installation}/revoke', [PlatformAccountLinkController::class, 'revokeInstallation'])->name('installations.revoke');
     });
+    Route::middleware('api.scope:licensing:account-link')->get(
+        '/platform/entitlement-catalog',
+        [PlatformEntitlementCatalogController::class, 'show'],
+    )->name('platform.entitlement-catalog.show');
     Route::middleware('api.scope:licensing:entitlement-catalog:write')->post(
         '/platform/entitlement-catalogs',
         [PlatformEntitlementCatalogController::class, 'publish'],

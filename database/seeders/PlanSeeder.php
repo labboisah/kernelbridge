@@ -15,7 +15,7 @@ final class PlanSeeder extends Seeder
         $products = Product::query()->published()->with('productFeatures')->get();
 
         foreach ($products as $product) {
-            if ($product->code === 'MARKETLENS') {
+            if (in_array($product->code, ['MARKETLENS', 'MEDISPHERE'], true)) {
                 continue;
             }
 

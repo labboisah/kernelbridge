@@ -4,9 +4,9 @@
 
 This runbook supports Phase 9 of the entitlement-framework implementation guide. The current work is preparation and shadow validation only; it is not approval to enable structured snapshots or change a production installation.
 
-The proposed Direct pilot is MediFlow. The proposed Platform Account pilot is MarketLens, with the MarketLens Business Server as the product-side server. MarketLens activation-code exchange and KernelBridge's platform grant API are present, but reliable plan-change delivery from the platform (including a transactional outbox, retry/reconciliation, and restart recovery) is not yet demonstrated. Neither pilot is accepted until the Phase 8 gates and this runbook's go/no-go checklist pass.
+MediSphere is configured to resolve KernelBridge plan mappings for approved Platform Account links while keeping the installation's signed `source=product_platform` binding. The product is seeded as Hybrid and receives no fabricated commercial plans. The Platform can read the canonical catalog and latest account-link grant snapshot; plan mappings remain editable only in KernelBridge. This is implementation readiness, not approval to enable signed structured snapshots in production.
 
-Local validation currently covers the resolver, Direct and Platform Account signed snapshots, platform catalog/update API validation, idempotency, and source binding. The focused KernelBridge suites pass (33 tests, 217 assertions), and the MediFlow licensing/role suites pass (24 tests, 139 assertions). These are automated local tests, not staging parity, load/concurrency evidence, product-owner approval, or a production rollout.
+Local validation covers catalog reads and publication scopes, Hybrid plan-mapping resolution, Platform account-link grant display, product seeding, and typed Platform limit enforcement. These are automated local tests, not staging parity, load/concurrency evidence, product-owner approval, or a production rollout.
 
 ## Feature-flag behavior
 
@@ -16,6 +16,9 @@ Both flags default to `false` in `config/entitlement_framework.php`.
 |---|---|---|
 | `ENTITLEMENT_FRAMEWORK_SHADOW_ENABLED` | Resolves the proposed source grant and logs a comparison; it does not add the framework extension to the signed snapshot. | May be enabled only in an isolated staging environment after owner approval. |
 | `ENTITLEMENT_FRAMEWORK_SNAPSHOT_ENABLED` | Adds the structured grant extension to signed installation snapshots when source resolution and license lifecycle checks pass. | Keep disabled until Phase 8 is accepted and a separate, product-owner-approved pilot change is authorized. |
+| `ENTITLEMENT_FRAMEWORK_SUBSCRIPTION_PLAN_PRODUCTS` | Product codes whose Platform Account-bound installations resolve plan mappings instead of account-level source-grant rows. | Defaults to `MEDISPHERE`; do not change without verifying Hybrid source-binding behavior and matching product configuration. |
+
+For MediSphere, the platform account-link API credential must have `licensing:account-link` scope so the Platform can fetch the canonical catalog and read plan grants. Catalog publication still requires the separate `licensing:entitlement-catalog:write` scope. The Platform grant display is read-only and does not publish or edit plan grants.
 
 After changing a flag, rebuild Laravel's config cache and restart long-lived application and queue processes. Verify the effective configuration from the deployed runtime without printing credentials. Test rollback by disabling the relevant flag, clearing/rebuilding the config cache, restarting processes, and confirming that newly signed snapshots omit the extension while legacy entitlements remain present.
 

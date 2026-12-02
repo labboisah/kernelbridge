@@ -7,6 +7,8 @@ use App\Models\EntitlementPlanMapping;
 use App\Models\EntitlementSourceGrant;
 use App\Models\LicenseInstallation;
 use App\Models\LicensePlatformAccountLink;
+use App\Models\Product;
+use App\Models\Subscription;
 use App\Support\CanonicalJson;
 use stdClass;
 
@@ -50,6 +52,16 @@ final class EntitlementFrameworkShadowResolver
                 : $this->platformBindingStatus($installation);
             if ($bindingStatus !== null) {
                 $status = $bindingStatus;
+            } elseif ($this->usesSubscriptionPlanMapping($product)) {
+                if ($product->licensing_mode === 'platform_account') {
+                    $status = 'source_mode_conflict';
+                } else {
+                    $mapping = $this->resolvePlanMapping($subscription, $product);
+                    $sourceRevision = $mapping['source_revision'];
+                    $catalog = $mapping['catalog'];
+                    $grants = $mapping['grants'];
+                    $status = $mapping['status'];
+                }
             } else {
                 $sourceGrant = EntitlementSourceGrant::query()
                     ->where('software_license_id', $license->id)
@@ -74,23 +86,12 @@ final class EntitlementFrameworkShadowResolver
         } elseif ($source === 'direct') {
             if ($product->licensing_mode === 'platform_account') {
                 $status = 'source_mode_conflict';
-            } elseif ($subscription->product_id !== $product->id
-                || $subscription->plan->product_id !== $product->id) {
-                $status = 'invalid_plan_binding';
-            }
-            $mapping = EntitlementPlanMapping::query()
-                ->where('plan_id', $subscription->plan_id)
-                ->with('catalogRevision')
-                ->orderByDesc('source_revision')
-                ->first();
-
-            if (! in_array($status, ['source_mode_conflict', 'invalid_plan_binding'], true) && $mapping) {
-                $sourceRevision = $mapping->source_revision;
-                $catalog = $mapping->catalogRevision;
-                $grants = $mapping->grants;
-                $status = $catalog && $catalog->product_id === $product->id
-                    ? 'resolved'
-                    : 'invalid_catalog_binding';
+            } else {
+                $mapping = $this->resolvePlanMapping($subscription, $product);
+                $sourceRevision = $mapping['source_revision'];
+                $catalog = $mapping['catalog'];
+                $grants = $mapping['grants'];
+                $status = $mapping['status'];
             }
         } elseif ($source !== null) {
             $status = 'unsupported_licensing_mode';
@@ -137,6 +138,52 @@ final class EntitlementFrameworkShadowResolver
                 'proposed_digest' => CanonicalJson::digest($grants),
             ],
         ];
+    }
+
+    /**
+     * @return array{status: string, source_revision: int|null, catalog: EntitlementCatalogRevision|null, grants: array}
+     */
+    private function resolvePlanMapping(Subscription $subscription, Product $product): array
+    {
+        $plan = $subscription->plan;
+        if ($subscription->product_id !== $product->id
+            || ! $plan
+            || $plan->product_id !== $product->id) {
+            return ['status' => 'invalid_plan_binding', 'source_revision' => null, 'catalog' => null, 'grants' => []];
+        }
+
+        $mapping = EntitlementPlanMapping::query()
+            ->where('plan_id', $subscription->plan_id)
+            ->with('catalogRevision')
+            ->orderByDesc('source_revision')
+            ->first();
+        if (! $mapping) {
+            return ['status' => 'missing_mapping', 'source_revision' => null, 'catalog' => null, 'grants' => []];
+        }
+
+        $catalog = $mapping->catalogRevision;
+        if (! $catalog || $catalog->product_id !== $product->id) {
+            return [
+                'status' => 'invalid_catalog_binding',
+                'source_revision' => $mapping->source_revision,
+                'catalog' => $catalog,
+                'grants' => $mapping->grants,
+            ];
+        }
+
+        return [
+            'status' => 'resolved',
+            'source_revision' => $mapping->source_revision,
+            'catalog' => $catalog,
+            'grants' => $mapping->grants,
+        ];
+    }
+
+    private function usesSubscriptionPlanMapping(Product $product): bool
+    {
+        $productCodes = array_map('strtoupper', (array) config('entitlement_framework.subscription_plan_products', []));
+
+        return in_array(strtoupper((string) $product->code), $productCodes, true);
     }
 
     private function sourceFor(LicenseInstallation $installation): ?string
