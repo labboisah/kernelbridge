@@ -9,7 +9,7 @@ const props = defineProps({
     mapping: { type: Object, default: null },
 });
 
-const grants = useForm({ grants: structuredClone(props.mapping?.grants ?? {}) });
+const grants = useForm({ grants: JSON.parse(JSON.stringify(props.mapping?.grants ?? {})) });
 const capabilityEnabled = (key) => grants.grants[key]?.type === 'capability' && grants.grants[key]?.enabled === true;
 const limitEnabled = (key) => grants.grants[key]?.type === 'limit';
 
