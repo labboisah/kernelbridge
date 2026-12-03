@@ -1,7 +1,7 @@
 <script setup>
 import PortalLayout from '@/Layouts/PortalLayout.vue';
 import { Head, Link, useForm, usePage } from '@inertiajs/vue3';
-import { reactive } from 'vue';
+import { reactive, watch } from 'vue';
 
 const props = defineProps({
     product: { type: Object, required: true },
@@ -15,15 +15,21 @@ const createForm = useForm({ name: '', slug: '', description: '', sort_order: 0 
 const editForms = reactive({});
 const deleteForms = reactive({});
 
-props.domains.forEach((domain) => {
-    editForms[domain.uuid] = useForm({
-        name: domain.name,
-        slug: domain.slug,
-        description: domain.description || '',
-        sort_order: domain.sort_order,
+watch(() => props.domains, (domains) => {
+    domains.forEach((domain) => {
+        if (!editForms[domain.uuid]) {
+            editForms[domain.uuid] = useForm({
+                name: domain.name,
+                slug: domain.slug,
+                description: domain.description || '',
+                sort_order: domain.sort_order,
+            });
+        }
+        if (!deleteForms[domain.uuid]) {
+            deleteForms[domain.uuid] = useForm({});
+        }
     });
-    deleteForms[domain.uuid] = useForm({});
-});
+}, { immediate: true });
 
 const create = () => createForm.post(route('admin.products.domains.store', props.product.slug), {
     onSuccess: () => createForm.reset(),
