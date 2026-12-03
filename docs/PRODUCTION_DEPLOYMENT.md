@@ -34,7 +34,7 @@ Bind MySQL and Redis to loopback unless private networking requires otherwise. S
 ## 3. Shared directories and environment
 
 ```bash
-sudo install -d -o www-data -g www-data /var/www/kernelbridge/{releases,shared/storage/app,shared/storage/framework/cache,shared/storage/framework/sessions,shared/storage/framework/views,shared/storage/logs}
+sudo install -d -o www-data -g www-data /var/www/kernelbridge/{releases,shared/storage/app,shared/storage/framework/cache/data,shared/storage/framework/sessions,shared/storage/framework/views,shared/storage/logs}
 sudo cp deployment/.env.production.example /var/www/kernelbridge/shared/.env
 sudo chown www-data:www-data /var/www/kernelbridge/shared/.env
 sudo chmod 600 /var/www/kernelbridge/shared/.env
@@ -49,6 +49,22 @@ sudo chown -R www-data:www-data /var/www/kernelbridge/shared/storage
 sudo find /var/www/kernelbridge/shared/storage -type d -exec chmod 775 {} \;
 sudo find /var/www/kernelbridge/shared/storage -type f -exec chmod 664 {} \;
 ```
+
+The production environment should use `CACHE_STORE=redis` as shown in `deployment/.env.production.example`. If Laravel reports an `fopen(.../storage/framework/cache/data/...): No such file or directory` error, the running application is using the file cache store. Check the effective store after configuration caching:
+
+```bash
+sudo -u www-data php artisan tinker --execute="dump(config('cache.default'))"
+```
+
+If file caching is intentional, repair ownership and recreate its writable directory:
+
+```bash
+sudo install -d -o www-data -g www-data -m 775 /var/www/kernelbridge/shared/storage/framework/cache/data
+sudo chown -R www-data:www-data /var/www/kernelbridge/shared/storage/framework/cache
+sudo find /var/www/kernelbridge/shared/storage/framework/cache -type d -exec chmod 775 {} \;
+```
+
+Deploy cache/configuration changes as `www-data`, and do not remove or clear the file-cache directory while application workers are writing to it.
 
 ## 4. First release
 
