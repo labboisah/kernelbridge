@@ -11,7 +11,7 @@ const groups = [
     { label: 'Finance', icon: 'payments', links: [['commissions', 'admin.partners.commissions', 'Commission settings', 'admin.partners.commissions*', 'partner.commission.manage'], ['billing', 'admin.billing.edit', 'VAT settings', 'admin.billing.*', 'billing.manage'], ['invoices', 'admin.invoices.index', 'Invoices', 'admin.invoices.*', 'invoice.view'], ['payments', 'admin.payments.index', 'Payments', 'admin.payments.*', 'payment.view']] },
     { label: 'Operations', icon: 'operations', links: [['notifications', 'admin.notifications.index', 'Notifications', 'admin.notifications.*', 'notification.manage'], ['licenses', 'admin.licenses.index', 'Licensing Codes', 'admin.licenses.*', 'license.manage'], ['mcp', 'admin.mcp.index', 'Integration Credentials', 'admin.mcp.*', 'mcp.manage']] },
     { label: 'Support', icon: 'support', links: [['support', 'admin.support.index', 'Support', 'admin.support.*', 'support.view'], ['support-teams', 'admin.support-teams.index', 'Support Teams', 'admin.support-teams.*', 'support.manage']] },
-    { label: 'Catalogue', icon: 'products', links: [['products', 'admin.products.index', 'Products', 'admin.products.*', 'product.view'], ['plans', 'admin.products.index', 'Plans & pricing', 'admin.plans.*', 'plan.view'], ['hosting', 'admin.hosting.edit', 'Online implementation', 'admin.hosting.*', 'hosting.manage']] },
+    { label: 'Catalogue', icon: 'products', links: [['products', 'admin.products.index', 'Products', 'admin.products.*', 'product.view'], ['domains', 'admin.products.index', 'Domains', 'admin.products.domains.*', 'product.view'], ['plans', 'admin.products.index', 'Plans & pricing', 'admin.plans.*', 'plan.view'], ['hosting', 'admin.hosting.edit', 'Online implementation', 'admin.hosting.*', 'hosting.manage']] },
 ];
 
 const visibleLinks = group => {
@@ -21,7 +21,8 @@ const visibleLinks = group => {
 };
 const isActive = link => {
     if (link[0] === 'partners' && route().current('admin.partners.commissions*')) return false;
-    return props.active ? props.active === link[0] : route().current(link[3]);
+    if (props.active) return props.active === link[0];
+    return route().current(link[3]) || (link[0] === 'plans' && route().current('admin.domains.plans.*'));
 };
 const isGroupActive = group => visibleLinks(group).some(isActive);
 </script>
