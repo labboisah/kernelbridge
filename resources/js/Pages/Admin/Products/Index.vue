@@ -39,7 +39,7 @@ const remove = (product) => {
                         <p class="mt-1 text-sm text-slate-500">{{ product.category }} · {{ product.code }}</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
-                        <Link :href="route('admin.products.plans.index', product.slug)" class="rounded-lg border border-cyan-600 px-4 py-2 text-sm font-bold text-cyan-800">Plans, prices &amp; features</Link>
+                        <Link :href="route('admin.products.domains.index', product.slug)" class="rounded-lg border border-cyan-600 px-4 py-2 text-sm font-bold text-cyan-800">Manage domains &amp; plans</Link>
                         <Link :href="route('admin.products.show', product.slug)" class="rounded-lg border border-slate-300 px-4 py-2 text-center text-sm font-bold text-slate-700">View</Link>
                         <Link :href="route('admin.products.edit', product.slug)" class="rounded-lg border border-slate-300 px-4 py-2 text-center text-sm font-bold text-slate-700 hover:border-[#0797A5] hover:text-[#0797A5]">Edit</Link>
                         <button type="button" class="rounded-lg border border-red-200 px-4 py-2 text-sm font-bold text-red-700 hover:bg-red-50" @click="remove(product)">Delete</button>

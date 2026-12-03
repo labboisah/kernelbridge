@@ -64,23 +64,35 @@ final class PlanManagementTest extends TestCase
     {
         $admin = $this->administrator();
         $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $domain = $product->domains()->where('slug', 'general')->firstOrFail();
 
-        $this->actingAs($admin)->get(route('admin.products.plans.create', $product))->assertOk();
-        $this->actingAs($admin)->post(route('admin.products.plans.store', $product), $this->payload())->assertRedirect();
+        $this->actingAs($admin)->get(route('admin.domains.plans.create', [$product, $domain]))->assertOk();
+        $this->actingAs($admin)->post(route('admin.domains.plans.store', [$product, $domain]), $this->payload())->assertRedirect();
         $plan = Plan::query()->where('product_id', $product->id)->where('slug', 'growth')->firstOrFail();
+        $this->assertTrue($plan->domains()->whereKey($domain->id)->exists());
         $this->assertCount(2, $plan->features);
         $this->assertCount(1, $plan->limits);
         $this->assertDatabaseHas('audit_logs', ['event' => 'plan.created', 'actor_id' => $admin->id]);
 
+        $this->actingAs($admin)->post(route('admin.products.domains.store', $product), [
+            'name' => 'Operations',
+            'slug' => 'operations',
+            'description' => null,
+            'sort_order' => 1,
+        ])->assertRedirect();
+        $targetDomain = $product->domains()->where('slug', 'operations')->firstOrFail();
+
         $payload = $this->payload();
         $payload['name'] = 'Growth Plus';
         $payload['limits'][0]['limit_value'] = '20';
+        $payload['domain_id'] = $targetDomain->id;
         $this->actingAs($admin)->put(route('admin.plans.update', $plan), $payload)->assertRedirect(route('admin.plans.show', $plan));
         $this->assertDatabaseHas('plans', ['id' => $plan->id, 'name' => 'Growth Plus']);
+        $this->assertSame([$targetDomain->id], $plan->fresh()->domains()->pluck('product_domains.id')->all());
         $this->assertDatabaseHas('plan_limits', ['plan_id' => $plan->id, 'limit_key' => 'max_branches', 'limit_value' => '20']);
         $this->assertDatabaseHas('audit_logs', ['event' => 'plan.updated', 'actor_id' => $admin->id]);
 
-        $this->actingAs($admin)->delete(route('admin.plans.destroy', $plan))->assertRedirect(route('admin.products.plans.index', $product));
+        $this->actingAs($admin)->delete(route('admin.plans.destroy', $plan))->assertRedirect(route('admin.domains.plans.index', [$product, $targetDomain]));
         $this->assertDatabaseMissing('plans', ['id' => $plan->id]);
         $this->assertDatabaseHas('audit_logs', ['event' => 'plan.deleted', 'actor_id' => $admin->id]);
     }
@@ -151,8 +163,9 @@ final class PlanManagementTest extends TestCase
         $product = Product::query()->where('code', 'MEDIFLOW')->firstOrFail();
         $product->forceFill(['licensing_mode' => 'direct'])->save();
         $plan = $product->subscriptionPlans()->firstOrFail();
+        $domain = $plan->domains()->firstOrFail();
         $this->actingAs($admin)
-            ->get(route('admin.products.plans.index', $product))
+            ->get(route('admin.domains.plans.index', [$product, $domain]))
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Admin/Plans/Index')
@@ -267,9 +280,11 @@ final class PlanManagementTest extends TestCase
         $payload = $this->payload();
         $payload['billing_cycle'] = 'weekly';
         $payload['features'][] = $payload['features'][0];
+        $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $domain = $product->domains()->where('slug', 'general')->firstOrFail();
 
         $this->actingAs($this->administrator())
-            ->post(route('admin.products.plans.store', Product::query()->where('code', 'EDUNEXA')->firstOrFail()), $payload)
+            ->post(route('admin.domains.plans.store', [$product, $domain]), $payload)
             ->assertSessionHasErrors(['billing_cycle', 'features.0.feature_key', 'features.2.feature_key']);
     }
 
@@ -277,17 +292,18 @@ final class PlanManagementTest extends TestCase
     {
         $admin = $this->administrator();
         $product = Product::query()->where('code', 'EDUNEXA')->firstOrFail();
+        $domain = $product->domains()->where('slug', 'general')->firstOrFail();
         $payload = $this->payload();
         $payload['billing_cycle'] = 'lifetime';
         $payload['price'] = '0.00';
         $payload['setup_fee'] = '0.00';
         $payload['trial_days'] = 0;
 
-        $this->actingAs($admin)->post(route('admin.products.plans.store', $product), $payload)
+        $this->actingAs($admin)->post(route('admin.domains.plans.store', [$product, $domain]), $payload)
             ->assertSessionHasErrors('setup_fee');
 
         $payload['setup_fee'] = '2500.00';
-        $this->post(route('admin.products.plans.store', $product), $payload)->assertRedirect();
+        $this->post(route('admin.domains.plans.store', [$product, $domain]), $payload)->assertRedirect();
         $plan = Plan::query()->where('product_id', $product->id)->where('slug', 'growth')->firstOrFail();
         $this->assertSame('lifetime', $plan->billing_cycle->value);
         $this->assertSame('0.00', $plan->price);

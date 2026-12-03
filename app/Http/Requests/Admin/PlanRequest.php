@@ -29,6 +29,7 @@ abstract class PlanRequest extends FormRequest
             'is_public' => ['required', 'boolean'],
             'sort_order' => ['required', 'integer', 'min:0', 'max:65535'],
             'metadata' => ['nullable', 'array'],
+            'domain_id' => ['sometimes', 'required', 'integer', Rule::exists('product_domains', 'id')->where('product_id', $productId)],
             'features' => ['nullable', 'array', 'max:200'],
             'features.*.feature_key' => ['required', 'alpha_dash', 'max:120', 'distinct'],
             'features.*.feature_name' => ['required', 'string', 'max:180'],
@@ -72,6 +73,7 @@ abstract class PlanRequest extends FormRequest
             if ($cycle === BillingCycle::Lifetime->value && (int) $this->input('trial_days', 0) > 0) {
                 $validator->errors()->add('trial_days', 'Lifetime plans do not use trials.');
             }
+
         });
     }
 }

@@ -5,6 +5,7 @@ namespace Database\Seeders;
 use App\Enums\BillingCycle;
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\ProductDomain;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 
@@ -15,7 +16,13 @@ final class PlanSeeder extends Seeder
         $products = Product::query()->published()->with('productFeatures')->get();
 
         foreach ($products as $product) {
+            $generalDomain = ProductDomain::query()->firstOrCreate(
+                ['product_id' => $product->id, 'slug' => 'general'],
+                ['name' => 'General', 'description' => 'Default domain for this product.', 'sort_order' => 0],
+            );
+
             if (in_array($product->code, ['MARKETLENS', 'MEDISPHERE'], true)) {
+                $product->subscriptionPlans()->get()->each(fn (Plan $plan) => $plan->domains()->syncWithoutDetaching([$generalDomain->id]));
                 continue;
             }
 
@@ -37,6 +44,7 @@ final class PlanSeeder extends Seeder
                     [...$data, 'currency' => 'NGN', 'setup_fee' => 0, 'trial_days' => 14, 'grace_period_days' => 7, 'is_active' => true, 'is_public' => true, 'sort_order' => $index + 1],
                 );
                 $plan->products()->syncWithoutDetaching([$product->id]);
+                $plan->domains()->syncWithoutDetaching([$generalDomain->id]);
                 if ($product->code === 'EDUNEXA') {
                     continue;
                 }

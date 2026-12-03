@@ -12,6 +12,7 @@ use App\Http\Controllers\Admin\McpController as AdminMcpController;
 use App\Http\Controllers\Admin\PaymentController as AdminPaymentController;
 use App\Http\Controllers\Admin\PlanController as AdminPlanController;
 use App\Http\Controllers\Admin\ProductController as AdminProductController;
+use App\Http\Controllers\Admin\ProductDomainController as AdminProductDomainController;
 use App\Http\Controllers\Admin\ProductReleaseController as AdminProductReleaseController;
 use App\Http\Controllers\Admin\QuotationController as AdminQuotationController;
 use App\Http\Controllers\Admin\StaffController as AdminStaffController;
@@ -287,6 +288,13 @@ Route::middleware(['auth', 'two_factor', 'verified'])->group(function (): void {
             ->middlewareFor(['edit', 'update'], 'permission:product.update')
             ->middlewareFor('destroy', 'permission:product.delete');
         Route::post('/products/{product:slug}/release', [AdminProductReleaseController::class, 'store'])->middleware('permission:product.update')->name('products.release.build');
+        Route::get('/products/{product:slug}/domains', [AdminProductDomainController::class, 'index'])->middleware('permission:product.view')->name('products.domains.index');
+        Route::post('/products/{product:slug}/domains', [AdminProductDomainController::class, 'store'])->middleware('permission:product.update')->name('products.domains.store');
+        Route::put('/products/{product:slug}/domains/{domain:uuid}', [AdminProductDomainController::class, 'update'])->middleware('permission:product.update')->name('products.domains.update');
+        Route::delete('/products/{product:slug}/domains/{domain:uuid}', [AdminProductDomainController::class, 'destroy'])->middleware('permission:product.update')->name('products.domains.destroy');
+        Route::get('/products/{product:slug}/domains/{domain:uuid}/plans', [AdminPlanController::class, 'indexForDomain'])->middleware('permission:plan.view')->name('domains.plans.index');
+        Route::get('/products/{product:slug}/domains/{domain:uuid}/plans/create', [AdminPlanController::class, 'createForDomain'])->middleware('permission:plan.create')->name('domains.plans.create');
+        Route::post('/products/{product:slug}/domains/{domain:uuid}/plans', [AdminPlanController::class, 'storeForDomain'])->middleware('permission:plan.create')->name('domains.plans.store');
         Route::get('/products/{product:slug}/plans', [AdminPlanController::class, 'index'])->middleware('permission:plan.view')->name('products.plans.index');
         Route::get('/products/{product:slug}/plans/create', [AdminPlanController::class, 'create'])->middleware('permission:plan.create')->name('products.plans.create');
         Route::post('/products/{product:slug}/plans', [AdminPlanController::class, 'store'])->middleware('permission:plan.create')->name('products.plans.store');

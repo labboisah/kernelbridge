@@ -42,6 +42,13 @@ final class Plan extends Model
         return $this->belongsToMany(Product::class, 'product_plan')->withTimestamps();
     }
 
+    public function domains(): BelongsToMany
+    {
+        return $this->belongsToMany(ProductDomain::class, 'domain_plan', 'plan_id', 'domain_id')
+            ->withTimestamps()
+            ->orderBy('sort_order');
+    }
+
     public function features(): HasMany
     {
         return $this->hasMany(PlanFeature::class)->orderBy('sort_order');

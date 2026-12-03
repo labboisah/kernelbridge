@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\ProductDomain;
 use Illuminate\Database\Seeder;
 
 final class MarketLensPlanSeeder extends Seeder
@@ -55,6 +56,10 @@ final class MarketLensPlanSeeder extends Seeder
     public function run(): void
     {
         $product = Product::query()->where('code', 'MARKETLENS')->firstOrFail();
+        $generalDomain = ProductDomain::query()->firstOrCreate(
+            ['product_id' => $product->id, 'slug' => 'general'],
+            ['name' => 'General', 'description' => 'Default domain for this product.', 'sort_order' => 0],
+        );
 
         $product->subscriptionPlans()
             ->whereIn('slug', ['basic', 'professional', 'enterprise'])
@@ -86,6 +91,7 @@ final class MarketLensPlanSeeder extends Seeder
 
             $this->publishUnmodifiedDraftFromPreviousSeeder($plan);
             $plan->products()->syncWithoutDetaching([$product->id]);
+            $plan->domains()->syncWithoutDetaching([$generalDomain->id]);
             $this->seedFeatures($plan, $definition['modes']);
         }
     }

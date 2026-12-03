@@ -59,6 +59,11 @@ final class Product extends Model
         return $this->hasMany(ProductLink::class)->orderBy('sort_order');
     }
 
+    public function domains(): HasMany
+    {
+        return $this->hasMany(ProductDomain::class)->orderBy('sort_order');
+    }
+
     public function subscriptionPlans(): HasMany
     {
         return $this->hasMany(Plan::class)->orderBy('sort_order');

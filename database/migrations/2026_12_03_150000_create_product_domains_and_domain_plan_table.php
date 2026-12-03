@@ -2,7 +2,9 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 return new class extends Migration
 {
@@ -26,6 +28,27 @@ return new class extends Migration
             $table->foreignId('plan_id')->constrained()->cascadeOnDelete();
             $table->timestamps();
             $table->primary(['domain_id', 'plan_id']);
+            $table->unique('plan_id');
+        });
+
+        DB::table('products')->orderBy('id')->eachById(function (object $product): void {
+            $domainId = DB::table('product_domains')->insertGetId([
+                'uuid' => (string) Str::uuid(),
+                'product_id' => $product->id,
+                'name' => 'General',
+                'slug' => 'general',
+                'description' => 'Default domain for existing plans.',
+                'is_active' => true,
+                'sort_order' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            DB::table('domain_plan')->insertUsing(
+                ['domain_id', 'plan_id', 'created_at', 'updated_at'],
+                DB::table('plans')->where('product_id', $product->id)
+                    ->selectRaw('? as domain_id, id as plan_id, CURRENT_TIMESTAMP as created_at, CURRENT_TIMESTAMP as updated_at', [$domainId]),
+            );
         });
     }
 

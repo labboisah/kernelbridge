@@ -12,6 +12,7 @@ use App\Models\EntitlementCatalogRevision;
 use App\Models\EntitlementPlanMapping;
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\ProductDomain;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -19,9 +20,32 @@ use Inertia\Response;
 
 final class PlanController extends Controller
 {
-    public function index(Product $product): Response
+    public function index(Product $product): RedirectResponse
     {
         $this->authorize('viewAny', Plan::class);
+
+        return redirect()->route('admin.products.domains.index', $product);
+    }
+
+    public function create(Product $product): RedirectResponse
+    {
+        $this->authorize('create', Plan::class);
+
+        return redirect()->route('admin.products.domains.index', $product);
+    }
+
+    public function store(StorePlanRequest $request, Product $product): RedirectResponse
+    {
+        $this->authorize('create', Plan::class);
+
+        return redirect()->route('admin.products.domains.index', $product)
+            ->withErrors(['domain' => 'Select a domain before creating a plan.']);
+    }
+
+    public function indexForDomain(Product $product, ProductDomain $domain): Response
+    {
+        $this->authorize('viewAny', Plan::class);
+        $this->assertDomainBelongsToProduct($product, $domain);
 
         return Inertia::render('Admin/Plans/Index', [
             'product' => [
@@ -29,20 +53,26 @@ final class PlanController extends Controller
                 'slug' => $product->slug,
                 'licensing_mode' => $product->licensing_mode,
             ],
-            'plans' => PlanResource::collection($product->subscriptionPlans()->with(['product', 'features', 'limits'])->get())->resolve(),
+            'domain' => ['id' => $domain->id, 'uuid' => $domain->uuid, 'name' => $domain->name],
+            'plans' => PlanResource::collection($domain->plans()->with(['product', 'features', 'limits'])->get())->resolve(),
         ]);
     }
 
-    public function create(Product $product): Response
+    public function createForDomain(Product $product, ProductDomain $domain): Response
     {
         $this->authorize('create', Plan::class);
+        $this->assertDomainBelongsToProduct($product, $domain);
 
-        return Inertia::render('Admin/Plans/Create', ['product' => ['name' => $product->name, 'slug' => $product->slug]]);
+        return Inertia::render('Admin/Plans/Create', [
+            'product' => ['name' => $product->name, 'slug' => $product->slug],
+            'domain' => ['id' => $domain->id, 'uuid' => $domain->uuid, 'name' => $domain->name],
+        ]);
     }
 
-    public function store(StorePlanRequest $request, Product $product, PlanManager $manager): RedirectResponse
+    public function storeForDomain(StorePlanRequest $request, Product $product, ProductDomain $domain, PlanManager $manager): RedirectResponse
     {
-        $plan = $manager->create($product, $request->validated(), $request->user());
+        $this->assertDomainBelongsToProduct($product, $domain);
+        $plan = $manager->create($domain, $request->validated(), $request->user());
 
         return redirect()->route('admin.plans.show', $plan)->with('success', 'Plan created successfully.');
     }
@@ -51,14 +81,34 @@ final class PlanController extends Controller
     {
         $this->authorize('view', $plan);
 
-        return Inertia::render('Admin/Plans/Show', ['plan' => (new PlanResource($plan->load(['product', 'features', 'limits'])))->resolve(), 'product' => ['name' => $plan->product->name, 'slug' => $plan->product->slug, 'licensing_mode' => $plan->product->licensing_mode]]);
+        $plan->load(['product', 'features', 'limits', 'domains']);
+        $data = (new PlanResource($plan))->resolve();
+        $data['domain_id'] = $plan->domains->first()?->id;
+        $domain = $plan->domains->first();
+
+        return Inertia::render('Admin/Plans/Show', [
+            'plan' => $data,
+            'product' => ['name' => $plan->product->name, 'slug' => $plan->product->slug, 'licensing_mode' => $plan->product->licensing_mode],
+            'domain' => $domain ? ['uuid' => $domain->uuid, 'name' => $domain->name] : null,
+        ]);
     }
 
     public function edit(Plan $plan): Response
     {
         $this->authorize('update', $plan);
 
-        return Inertia::render('Admin/Plans/Edit', ['plan' => (new PlanResource($plan->load(['product', 'features', 'limits'])))->resolve(), 'product' => ['name' => $plan->product->name, 'slug' => $plan->product->slug]]);
+        $plan->load(['product', 'features', 'limits', 'domains']);
+        $data = (new PlanResource($plan))->resolve();
+        $data['domain_id'] = $plan->domains->first()?->id;
+
+        return Inertia::render('Admin/Plans/Edit', [
+            'plan' => $data,
+            'product' => ['name' => $plan->product->name, 'slug' => $plan->product->slug],
+            'domains' => $plan->product->domains()->get(['id', 'name'])->toArray(),
+            'domain' => $plan->domains->first()
+                ? ['id' => $plan->domains->first()->id, 'uuid' => $plan->domains->first()->uuid, 'name' => $plan->domains->first()->name]
+                : null,
+        ]);
     }
 
     public function update(UpdatePlanRequest $request, Plan $plan, PlanManager $manager): RedirectResponse
@@ -123,8 +173,16 @@ final class PlanController extends Controller
     {
         $this->authorize('delete', $plan);
         $product = $plan->product;
+        $domain = $plan->domains()->first();
         $manager->delete($plan, request()->user());
 
-        return redirect()->route('admin.products.plans.index', $product)->with('success', 'Plan deleted successfully.');
+        return $domain
+            ? redirect()->route('admin.domains.plans.index', [$product, $domain])->with('success', 'Plan deleted successfully.')
+            : redirect()->route('admin.products.domains.index', $product)->with('success', 'Plan deleted successfully.');
+    }
+
+    private function assertDomainBelongsToProduct(Product $product, ProductDomain $domain): void
+    {
+        abort_unless((int) $domain->product_id === (int) $product->id, 404);
     }
 }

@@ -29,7 +29,7 @@ const moneySize = (size) => size ? `${(size / 1024 / 1024).toFixed(1)} MB` : 'No
                     <p class="mt-1 text-sm text-slate-500">{{ product.code }} · {{ product.category }} · {{ product.status }}</p>
                 </div>
                 <div class="flex flex-wrap gap-2">
-                    <Link :href="route('admin.products.plans.index', product.slug)" class="rounded-xl border border-cyan-200 px-5 py-3 font-bold text-cyan-800">Plans</Link>
+                    <Link :href="route('admin.products.domains.index', product.slug)" class="rounded-xl border border-cyan-200 px-5 py-3 font-bold text-cyan-800">Domains &amp; plans</Link>
                     <Link :href="route('admin.products.edit', product.slug)" class="form-button">Edit</Link>
                     <button class="rounded-xl border border-red-200 px-5 py-3 font-bold text-red-700" @click="remove">Delete</button>
                 </div>

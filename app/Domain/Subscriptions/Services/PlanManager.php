@@ -4,7 +4,7 @@ namespace App\Domain\Subscriptions\Services;
 
 use App\Domain\Audit\Contracts\AuditRecorder;
 use App\Models\Plan;
-use App\Models\Product;
+use App\Models\ProductDomain;
 use App\Models\Subscription;
 use App\Models\User;
 use Illuminate\Support\Arr;
@@ -19,13 +19,20 @@ final readonly class PlanManager
     ) {}
 
     /** @param array<string, mixed> $data */
-    public function create(Product $product, array $data, User $actor): Plan
+    public function create(ProductDomain $domain, array $data, User $actor): Plan
     {
-        return DB::transaction(function () use ($product, $data, $actor): Plan {
-            $plan = $product->subscriptionPlans()->create(Arr::except($data, ['features', 'limits']));
+        return DB::transaction(function () use ($domain, $data, $actor): Plan {
+            $product = $domain->product;
+            $plan = $product->subscriptionPlans()->create(Arr::except($data, ['features', 'limits', 'domain_id']));
             $plan->products()->syncWithoutDetaching([$product->id]);
+            $plan->domains()->sync([$domain->id]);
             $this->synchronizeEntitlements($plan, $data);
-            $this->audit->record('plan.created', $actor, ['plan_uuid' => $plan->uuid, 'product_uuid' => $product->uuid, 'after' => $this->snapshot($plan)]);
+            $this->audit->record('plan.created', $actor, [
+                'plan_uuid' => $plan->uuid,
+                'product_uuid' => $product->uuid,
+                'domain_uuid' => $domain->uuid,
+                'after' => $this->snapshot($plan),
+            ]);
 
             return $plan;
         });
@@ -36,11 +43,23 @@ final readonly class PlanManager
     {
         return DB::transaction(function () use ($plan, $data, $actor): Plan {
             $before = $this->snapshot($plan);
-            $plan->update(Arr::except($data, ['features', 'limits']));
+            $plan->update(Arr::except($data, ['features', 'limits', 'domain_id']));
             $plan->products()->syncWithoutDetaching([$plan->product_id]);
+            if (isset($data['domain_id'])) {
+                $domain = ProductDomain::query()
+                    ->where('product_id', $plan->product_id)
+                    ->findOrFail($data['domain_id']);
+                $plan->domains()->sync([$domain->id]);
+            }
             $this->synchronizeEntitlements($plan, $data);
             $this->refreshExistingSubscriptions($plan);
-            $this->audit->record('plan.updated', $actor, ['plan_uuid' => $plan->uuid, 'product_uuid' => $plan->product->uuid, 'before' => $before, 'after' => $this->snapshot($plan)]);
+            $this->audit->record('plan.updated', $actor, [
+                'plan_uuid' => $plan->uuid,
+                'product_uuid' => $plan->product->uuid,
+                'domain_uuids' => $plan->domains()->pluck('product_domains.uuid')->all(),
+                'before' => $before,
+                'after' => $this->snapshot($plan),
+            ]);
 
             return $plan;
         });
@@ -95,6 +114,6 @@ final readonly class PlanManager
     /** @return array<string, mixed> */
     private function snapshot(Plan $plan): array
     {
-        return $plan->fresh()->load(['features', 'limits'])->toArray();
+        return $plan->fresh()->load(['features', 'limits', 'domains'])->toArray();
     }
 }
