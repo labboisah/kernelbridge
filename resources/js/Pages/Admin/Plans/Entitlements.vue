@@ -100,7 +100,7 @@ const submit = () => grants.put(route('admin.plans.entitlements.publish', props.
                                     <input
                                         v-if="grants.grants[capability.key].state === 'finite'"
                                         v-model.number="grants.grants[capability.key].value"
-                                        type="number" min="0" step="any"
+                                        type="number" min="0" :step="capability.unit === 'users' ? 1 : 'any'"
                                         class="w-32 rounded-lg border-slate-300"
                                         :aria-label="`${capability.key} limit value`"
                                     />
