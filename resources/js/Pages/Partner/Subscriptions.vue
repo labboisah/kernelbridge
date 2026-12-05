@@ -60,6 +60,19 @@ const managePlatformLink = (subscription, link, action) => {
         onFinish: () => { processing.value = null; },
     });
 };
+const revokePlatformInstallation = (subscription, link, installation) => {
+    const label = installation.device_name || installation.installation_uuid;
+    if (!confirm(`Deactivate installation ${label}? Its seat and any unused code will be released. The account link stays active; the product platform must register a replacement server and issue its bound code.`)) return;
+    processing.value = subscription.uuid;
+    router.post(route('partner.subscriptions.platform-account-links.installations.revoke', [
+        subscription.uuid,
+        link.uuid,
+        installation.uuid,
+    ]), {}, {
+        preserveScroll: true,
+        onFinish: () => { processing.value = null; },
+    });
+};
 const deleteSubscription = subscription => {
     if (!confirm(`Delete ${subscription.subscription_number}? If financial history exists, this will cancel the subscription and retain its invoices and licensing history.`)) return;
     processing.value = subscription.uuid;
@@ -92,7 +105,7 @@ const deleteSubscription = subscription => {
             <p v-if="$page.props.flash.activation_code.expires_at" class="mt-2 text-xs text-emerald-800">Expires {{ dateTime($page.props.flash.activation_code.expires_at) }}. Keep this code private and share it securely with the client.</p>
             <p v-else class="mt-2 text-xs text-emerald-800">Keep this code private.</p>
         </section>
-        <p v-if="$page.props.errors.activation_code || $page.props.errors.license || $page.props.errors.code_type" role="alert" class="mb-5 text-red-700">{{ $page.props.errors.activation_code || $page.props.errors.license || $page.props.errors.code_type }}</p>
+        <p v-if="$page.props.errors.activation_code || $page.props.errors.license || $page.props.errors.code_type || $page.props.errors.platform_account_link" role="alert" class="mb-5 text-red-700">{{ $page.props.errors.activation_code || $page.props.errors.license || $page.props.errors.code_type || $page.props.errors.platform_account_link }}</p>
         <div class="space-y-3">
             <article v-for="subscription in subscriptions.data" :key="subscription.uuid" class="rounded-xl bg-white p-5">
                 <h2 class="font-bold">{{ subscription.customer.name }} · {{ subscription.product.name }}</h2>
@@ -106,6 +119,15 @@ const deleteSubscription = subscription => {
                             <div>
                                 <p class="font-mono text-slate-800">{{ link.business_uuid }}</p>
                                 <p class="text-xs capitalize text-slate-500">{{ link.status.replaceAll('_', ' ') }}<span v-if="link.approved_at"> · approved {{ date(link.approved_at) }}</span></p>
+                                <div v-if="link.installations.length" class="mt-3 space-y-3 border-l-2 border-slate-200 pl-3">
+                                    <div v-for="installation in link.installations" :key="installation.uuid" class="text-xs">
+                                        <p class="font-semibold text-slate-700">{{ installation.device_name || 'Unnamed server' }} · {{ installation.status }}</p>
+                                        <p class="break-all text-slate-500">Installation ID: {{ installation.installation_uuid }}</p>
+                                        <p class="text-slate-500">Activated {{ date(installation.activated_at) }} · Last verified {{ date(installation.last_verified_at) }}</p>
+                                        <button v-if="installation.can_revoke" type="button" class="mt-1 font-semibold text-red-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="revokePlatformInstallation(subscription, link, installation)">Deactivate installation</button>
+                                    </div>
+                                </div>
+                                <p v-else class="mt-2 text-xs text-slate-500">No installations registered.</p>
                             </div>
                             <div v-if="subscription.can_manage_platform_links" class="flex gap-3">
                                 <button v-if="link.status === 'pending'" type="button" class="font-semibold text-cyan-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'approve')">Approve</button>

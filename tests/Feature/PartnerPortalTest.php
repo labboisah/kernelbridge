@@ -544,6 +544,79 @@ class PartnerPortalTest extends TestCase
         $this->assertSame('pending', $otherLink->fresh()->status);
     }
 
+    public function test_partner_can_deactivate_one_platform_installation_and_leave_account_link_active(): void
+    {
+        $partner = $this->agent();
+        $otherPartner = $this->agent();
+        $client = $this->client($partner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
+        $license->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $link = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'business_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'status' => 'approved',
+        ]);
+        $installationUuid = (string) \Illuminate\Support\Str::uuid();
+        $installation = LicenseInstallation::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'license_platform_account_link_id' => $link->id,
+            'installation_uuid' => $installationUuid,
+            'business_uuid' => $link->business_uuid,
+            'credential_hash' => hash('sha256', 'active-installation-secret'),
+            'credential_encrypted' => encrypt('active-installation-secret'),
+            'device_name' => 'Old workstation',
+            'status' => 'active',
+            'activated_at' => now(),
+        ]);
+        $code = LicenseActivationCode::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'license_platform_account_link_id' => $link->id,
+            'bound_installation_uuid' => $installationUuid,
+            'code_lookup' => hash('sha256', 'unused-installation-code'),
+            'code_hash' => hash('sha256', 'unused-installation-code'),
+            'status' => 'issued',
+            'expires_at' => now()->addHours(12),
+        ]);
+
+        $this->actingAs($partner)->get('/partner/subscriptions')->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.platform_account_links.0.installations.0.installation_uuid', $installationUuid)
+            ->where('subscriptions.data.0.platform_account_links.0.installations.0.device_name', 'Old workstation')
+            ->where('subscriptions.data.0.platform_account_links.0.installations.0.can_revoke', true));
+
+        $this->post(route('partner.subscriptions.platform-account-links.installations.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+            $installation->uuid,
+        ]))->assertRedirect()->assertSessionHas('success');
+
+        $this->assertSame('approved', $link->fresh()->status);
+        $this->assertSame('revoked', $installation->fresh()->status);
+        $this->assertNull($installation->fresh()->credential_encrypted);
+        $this->assertSame('revoked', $code->fresh()->status);
+        $this->assertDatabaseHas('audit_logs', [
+            'event' => 'license.installation.revoked',
+            'actor_id' => $partner->id,
+            'entity_type' => LicenseInstallation::class,
+        ]);
+        $audit = json_decode(DB::table('audit_logs')
+            ->where('event', 'license.installation.revoked')
+            ->where('actor_id', $partner->id)
+            ->value('metadata'), true);
+        $this->assertSame('partner_portal_installation_revocation', $audit['source']);
+        $this->assertSame(true, $audit['seats_released']);
+
+        $this->actingAs($otherPartner)->post(route('partner.subscriptions.platform-account-links.installations.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+            $installation->uuid,
+        ]))->assertNotFound();
+        $this->assertSame('approved', $link->fresh()->status);
+    }
+
     public function test_partner_archives_client_and_cancels_subscriptions_when_financial_history_exists(): void
     {
         $partner = $this->agent();

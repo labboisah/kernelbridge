@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 final class LicensePlatformAccountLink extends Model
@@ -58,5 +59,10 @@ final class LicensePlatformAccountLink extends Model
     public function approvedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'approved_by_user_id');
+    }
+
+    public function installations(): HasMany
+    {
+        return $this->hasMany(LicenseInstallation::class, 'license_platform_account_link_id');
     }
 }

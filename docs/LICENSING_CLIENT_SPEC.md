@@ -107,6 +107,10 @@ A client installation linked to a platform account may unlink that account by se
 
 Unlinking revokes the associated account link, every active installation on that link, and its unused activation codes. The response includes the revoked link and business UUIDs plus installation and activation-code counts. The client must warn that other linked servers will lose access and mark its local license deactivated only after KernelBridge confirms success. On request failure, retain local state and show an actionable error.
 
+## Partner installation revocation
+
+A partner with `partner.license.manage` may revoke one linked installation from the partner subscription page. KernelBridge verifies that the subscription, platform account link, and installation belong to that partner's client and to the same license. Revocation invalidates that installation's credential and revokes its unused bound activation codes, while leaving the account link and other installations active. The product platform—not the partner—must register a replacement server and issue its new installation-bound code. This is separate from unlinking the whole account, which revokes all installations and unused codes on the link.
+
 ## Verification Flow
 
 Normal user requests should use local state. They must not call KernelBridge on every page load.

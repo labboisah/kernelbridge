@@ -447,9 +447,48 @@ final class PlatformAccountLinkService
     {
         $this->assertIntegrationScope($client);
 
-        return DB::transaction(function () use ($client, $linkUuid, $installationUuid): array {
+        return $this->revokeLinkedInstallation(
+            $client->product_id,
+            $linkUuid,
+            $installationUuid,
+            null,
+            $client->uuid,
+            'platform_account_installation_revocation',
+        );
+    }
+
+    /**
+     * @return array{link_uuid: string, installation_uuid: string, status: string, installations_revoked: int, activation_codes_revoked: int}
+     */
+    public function revokeInstallationForPartner(
+        LicensePlatformAccountLink $link,
+        string $installationUuid,
+        User $actor,
+    ): array {
+        return $this->revokeLinkedInstallation(
+            $link->product_id,
+            $link->uuid,
+            $installationUuid,
+            $actor,
+            null,
+            'partner_portal_installation_revocation',
+        );
+    }
+
+    /**
+     * @return array{link_uuid: string, installation_uuid: string, status: string, installations_revoked: int, activation_codes_revoked: int}
+     */
+    private function revokeLinkedInstallation(
+        int $productId,
+        string $linkUuid,
+        string $installationUuid,
+        ?User $actor,
+        ?string $apiClientUuid,
+        string $source,
+    ): array {
+        return DB::transaction(function () use ($productId, $linkUuid, $installationUuid, $actor, $apiClientUuid, $source): array {
             $link = LicensePlatformAccountLink::query()
-                ->where('product_id', $client->product_id)
+                ->where('product_id', $productId)
                 ->where('uuid', $linkUuid)
                 ->lockForUpdate()
                 ->first();
@@ -475,14 +514,14 @@ final class PlatformAccountLinkService
             $issuedCodes = $codes->where('status', 'issued');
             foreach ($issuedCodes as $code) {
                 $code->forceFill(['status' => 'revoked', 'revoked_at' => now()])->save();
-                $this->audit->record('license.activation_code.revoked', null, [
+                $this->audit->record('license.activation_code.revoked', $actor, [
                     'activation_code_uuid' => $code->uuid,
                     'installation_uuid' => $installationUuid,
                     'license_uuid' => $license->uuid,
                     'product_uuid' => $license->product()->value('uuid'),
-                    'source' => 'platform_account_installation_revocation',
+                    'source' => $source,
                     'platform_account_link_uuid' => $link->uuid,
-                    'api_client_uuid' => $client->uuid,
+                    'api_client_uuid' => $apiClientUuid,
                 ], $code);
             }
 
@@ -495,14 +534,14 @@ final class PlatformAccountLinkService
                     'credential_encrypted' => null,
                 ])->save();
                 $revoked = 1;
-                $this->audit->record('license.installation.revoked', null, [
+                $this->audit->record('license.installation.revoked', $actor, [
                     'installation_uuid' => $installation->installation_uuid,
                     'license_uuid' => $license->uuid,
                     'product_uuid' => $license->product()->value('uuid'),
-                    'source' => 'platform_account_installation_revocation',
+                    'source' => $source,
                     'platform_account_link_uuid' => $link->uuid,
                     'seats_released' => $installation->expires_at === null || $installation->expires_at->isFuture(),
-                    'api_client_uuid' => $client->uuid,
+                    'api_client_uuid' => $apiClientUuid,
                 ], $installation);
             }
 

@@ -30,6 +30,7 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Lead;
 use App\Models\LicenseActivationCode;
+use App\Models\LicenseInstallation;
 use App\Models\LicensePlatformAccountLink;
 use App\Models\PartnerApplication;
 use App\Models\PartnerCommission;
@@ -245,6 +246,7 @@ class PortalController extends Controller
                 'license:id,subscription_id,status,metadata',
                 'license.activationCodes:id,software_license_id,license_platform_account_link_id,bound_installation_uuid,status,expires_at,created_at',
                 'license.platformAccountLinks:id,uuid,software_license_id,business_uuid,status,approved_at,created_at',
+                'license.platformAccountLinks.installations:id,uuid,license_platform_account_link_id,installation_uuid,device_name,status,activated_at,last_verified_at,expires_at',
                 'planChangeOrders' => fn ($query) => $query->where('status', 'pending')
                     ->whereHas('invoice', fn ($invoice) => $invoice->whereNotIn('status', ['cancelled', 'refunded']))
                     ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency'),
@@ -290,6 +292,16 @@ class PortalController extends Controller
                             'status' => $link->status,
                             'approved_at' => $link->approved_at?->toIso8601String(),
                             'created_at' => $link->created_at?->toIso8601String(),
+                            'installations' => $link->installations->map(fn (LicenseInstallation $installation): array => [
+                                'uuid' => $installation->uuid,
+                                'installation_uuid' => $installation->installation_uuid,
+                                'device_name' => $installation->device_name,
+                                'status' => $installation->status,
+                                'activated_at' => $installation->activated_at?->toIso8601String(),
+                                'last_verified_at' => $installation->last_verified_at?->toIso8601String(),
+                                'expires_at' => $installation->expires_at?->toIso8601String(),
+                                'can_revoke' => $request->user()->can('partner.license.manage') && $installation->status === 'active',
+                            ])->values()->all(),
                         ])->values()->all() ?? [],
                     'can_manage_platform_links' => $request->user()->can('partner.license.manage'),
                     'can_change_plan' => $subscription->status->value === 'active'
@@ -367,6 +379,36 @@ class PortalController extends Controller
         $message = $result['installations_revoked'] > 0
             ? 'Platform account unlinked. Its installations were revoked and their seats released.'
             : 'Platform account unlinked. Any unused activation codes were revoked.';
+
+        return back()->with('success', $message);
+    }
+
+    public function revokePlatformAccountInstallation(
+        Request $request,
+        Subscription $subscription,
+        LicensePlatformAccountLink $link,
+        LicenseInstallation $installation,
+        PlatformAccountLinkService $links,
+    ): RedirectResponse {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        abort_unless($subscription->license()->whereKey($link->software_license_id)->exists(), 404);
+        abort_unless(
+            (int) $installation->license_platform_account_link_id === (int) $link->id
+                && (int) $installation->software_license_id === (int) $link->software_license_id,
+            404,
+        );
+
+        try {
+            $result = $links->revokeInstallationForPartner($link, $installation->installation_uuid, $request->user());
+        } catch (PlatformAccountLinkException $exception) {
+            throw ValidationException::withMessages(['platform_account_link' => $exception->getMessage()]);
+        }
+
+        $message = 'Installation access revoked.';
+        if ($result['activation_codes_revoked'] > 0) {
+            $message .= ' '.$result['activation_codes_revoked'].' unused installation code(s) were revoked.';
+        }
+        $message .= ' The account link remains active. Register the replacement server in the product platform to issue a new bound installation code.';
 
         return back()->with('success', $message);
     }
