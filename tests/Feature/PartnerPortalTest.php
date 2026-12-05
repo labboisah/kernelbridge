@@ -545,7 +545,7 @@ class PartnerPortalTest extends TestCase
         $this->assertSame('pending', $otherLink->fresh()->status);
     }
 
-    public function test_partner_can_deactivate_one_platform_installation_and_leave_account_link_active(): void
+    public function test_partner_can_deactivate_installation_and_unlink_whole_account_in_platform_account_mode(): void
     {
         $partner = $this->agent();
         $otherPartner = $this->agent();
@@ -587,13 +587,7 @@ class PartnerPortalTest extends TestCase
             ->where('subscriptions.data.0.platform_account_links.0.installations.0.installation_uuid', $installationUuid)
             ->where('subscriptions.data.0.platform_account_links.0.installations.0.device_name', 'Old workstation')
             ->where('subscriptions.data.0.platform_account_links.0.installations.0.can_revoke', true)
-            ->where('subscriptions.data.0.can_unlink_platform_account', false));
-
-        $this->post(route('partner.subscriptions.platform-account-links.revoke', [
-            $subscription->uuid,
-            $link->uuid,
-        ]))->assertNotFound();
-        $this->assertSame('approved', $link->fresh()->status);
+            ->where('subscriptions.data.0.can_unlink_platform_account', true));
 
         $this->post(route('partner.subscriptions.platform-account-links.installations.revoke', [
             $subscription->uuid,
@@ -623,6 +617,12 @@ class PartnerPortalTest extends TestCase
             $installation->uuid,
         ]))->assertNotFound();
         $this->assertSame('approved', $link->fresh()->status);
+
+        $this->actingAs($partner)->post(route('partner.subscriptions.platform-account-links.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+        ]))->assertRedirect()->assertSessionHas('success');
+        $this->assertSame('revoked', $link->fresh()->status);
     }
 
     public function test_partner_archives_client_and_cancels_subscriptions_when_financial_history_exists(): void

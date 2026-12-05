@@ -109,7 +109,7 @@ Unlinking revokes the associated account link, every active installation on that
 
 ## Partner installation revocation
 
-A partner with `partner.license.manage` may revoke one linked installation from the partner subscription page. KernelBridge verifies that the subscription, platform account link, and installation belong to that partner's client and to the same license. Revocation invalidates that installation's credential and revokes its unused bound activation codes, while leaving the account link and other installations active. The product platform—not the partner—must register a replacement server and issue its new installation-bound code. A partner may unlink the whole account only for a Hybrid-mode product; this revokes all installations and unused codes on the link.
+A partner with `partner.license.manage` may revoke one linked installation from the partner subscription page. KernelBridge verifies that the subscription, platform account link, and installation belong to that partner's client and to the same license. Revocation invalidates that installation's credential and revokes its unused bound activation codes, while leaving the account link and other installations active. The product platform—not the partner—must register a replacement server and issue its new installation-bound code. A partner may unlink the whole account for Hybrid or Platform Account products; this revokes all installations and unused codes on the link.
 
 ## Verification Flow
 

@@ -305,7 +305,7 @@ class PortalController extends Controller
                         ])->values()->all() ?? [],
                     'can_manage_platform_links' => $request->user()->can('partner.license.manage'),
                     'can_unlink_platform_account' => $request->user()->can('partner.license.manage')
-                        && $subscription->product->licensing_mode === 'hybrid',
+                        && in_array($subscription->product->licensing_mode, ['hybrid', 'platform_account'], true),
                     'can_change_plan' => $subscription->status->value === 'active'
                         && $request->user()->can('partner.subscription.create')
                         && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
@@ -371,7 +371,7 @@ class PortalController extends Controller
     ): RedirectResponse {
         $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
         abort_unless($subscription->license()->whereKey($link->software_license_id)->exists(), 404);
-        abort_unless($subscription->product()->where('licensing_mode', 'hybrid')->exists(), 404);
+        abort_unless($subscription->product()->whereIn('licensing_mode', ['hybrid', 'platform_account'])->exists(), 404);
 
         try {
             $result = $links->revoke($link, $request->user(), source: 'partner_portal');
