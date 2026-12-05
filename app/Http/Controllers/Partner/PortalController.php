@@ -542,16 +542,49 @@ class PortalController extends Controller
         return Inertia::render('Partner/Invoices', [
             'invoices' => Invoice::whereIn('customer_id', (clone $clients)->select('id'))->with('customer:id,name')->latest()->paginate(20),
             'customers' => $clients->get(['uuid', 'name']),
-            'plans' => Plan::publiclyAvailable()->whereNotNull('price')
-                ->with('product:id,name,code')->get(['id', 'uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle']),
+            'products' => Product::published()
+                ->whereHas('domains', fn ($domains) => $domains
+                    ->where('is_active', true)
+                    ->whereHas('plans', fn ($plans) => $plans->publiclyAvailable()->whereNotNull('price')))
+                ->with(['domains' => fn ($domains) => $domains
+                    ->where('is_active', true)
+                    ->whereHas('plans', fn ($plans) => $plans->publiclyAvailable()->whereNotNull('price'))
+                    ->with(['plans' => fn ($plans) => $plans->publiclyAvailable()
+                        ->whereNotNull('price')
+                        ->select(['plans.id', 'plans.uuid', 'plans.product_id', 'plans.name', 'plans.price', 'plans.setup_fee', 'plans.currency', 'plans.billing_cycle'])])])
+                ->get(['id', 'uuid', 'name']),
         ]);
     }
 
     public function storeInvoice(Request $request, InvoiceManager $invoices, SubscriptionService $subscriptions)
     {
-        $data = $request->validate(['customer_uuid' => ['required', 'uuid'], 'plan_uuid' => ['required', 'uuid']]);
+        $data = $request->validate([
+            'customer_uuid' => ['required', 'uuid'],
+            'product_uuid' => ['sometimes', 'required', 'uuid'],
+            'domain_uuid' => ['sometimes', 'required', 'uuid'],
+            'plan_uuid' => ['required', 'uuid'],
+        ]);
+        if (isset($data['product_uuid']) !== isset($data['domain_uuid'])) {
+            throw ValidationException::withMessages(['domain_uuid' => 'Select both a product and a domain.']);
+        }
+
         $customer = $this->client($request, $data['customer_uuid']);
-        $plan = Plan::publiclyAvailable()->whereNotNull('price')->where('uuid', $data['plan_uuid'])->with('product')->firstOrFail();
+        $plan = Plan::publiclyAvailable()
+            ->whereNotNull('price')
+            ->whereHas('product', fn ($product) => $product->published())
+            ->where('uuid', $data['plan_uuid'])
+            ->with(['product', 'domains'])
+            ->firstOrFail();
+        if (isset($data['product_uuid']) && $plan->product->uuid !== $data['product_uuid']) {
+            throw ValidationException::withMessages(['product_uuid' => 'The selected plan does not belong to this product.']);
+        }
+        if (isset($data['domain_uuid'])) {
+            $domain = $plan->domains->firstWhere('uuid', $data['domain_uuid']);
+            if (! $domain || ! $domain->is_active || $domain->product_id !== $plan->product_id) {
+                throw ValidationException::withMessages(['domain_uuid' => 'The selected plan is not available in this domain.']);
+            }
+        }
+
         if ($plan->product->code === 'MEDIFLOW') {
             $invoice = app(PackagePurchaseService::class)->purchase($customer, [$plan->uuid], $request->user());
         } else {

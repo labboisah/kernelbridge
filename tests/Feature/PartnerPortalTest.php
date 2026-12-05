@@ -19,6 +19,7 @@ use App\Models\PartnerNetworkCommission;
 use App\Models\PartnerPointEntry;
 use App\Models\Plan;
 use App\Models\Product;
+use App\Models\ProductDomain;
 use App\Models\ProspectiveCustomer;
 use App\Models\SoftwareLicense;
 use App\Models\Subscription;
@@ -384,6 +385,52 @@ class PartnerPortalTest extends TestCase
             'plan_id' => $selectedPlan->id, 'status' => 'pending', 'invoice_id' => $invoice->id,
         ]);
         $this->assertDatabaseCount('subscriptions', 1);
+    }
+
+    public function test_partner_invoice_preparation_selects_product_domain_and_plan(): void
+    {
+        $partner = $this->agent();
+        $client = $this->client($partner);
+        $product = Product::factory()->create(['status' => 'active']);
+        $firstDomain = ProductDomain::query()->create([
+            'product_id' => $product->id,
+            'name' => 'Clinics',
+            'slug' => 'clinics',
+        ]);
+        $secondDomain = ProductDomain::query()->create([
+            'product_id' => $product->id,
+            'name' => 'Hospitals',
+            'slug' => 'hospitals',
+            'sort_order' => 1,
+        ]);
+        $firstPlan = Plan::factory()->create(['product_id' => $product->id, 'price' => '5000.00']);
+        $secondPlan = Plan::factory()->create(['product_id' => $product->id, 'price' => '8000.00']);
+        $firstPlan->domains()->sync([$firstDomain->id]);
+        $secondPlan->domains()->sync([$secondDomain->id]);
+
+        $this->actingAs($partner)->get(route('partner.invoices'))
+            ->assertInertia(fn (Assert $page) => $page->component('Partner/Invoices')
+                ->has('products', 1)
+                ->where('products.0.uuid', $product->uuid)
+                ->has('products.0.domains', 2)
+                ->where('products.0.domains.0.plans.0.uuid', $firstPlan->uuid)
+                ->where('products.0.domains.1.plans.0.uuid', $secondPlan->uuid));
+
+        $this->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'product_uuid' => $product->uuid,
+            'domain_uuid' => $secondDomain->uuid,
+            'plan_uuid' => $firstPlan->uuid,
+        ])->assertSessionHasErrors('domain_uuid');
+        $this->assertDatabaseCount('invoices', 0);
+
+        $this->post(route('partner.invoices.store'), [
+            'customer_uuid' => $client->uuid,
+            'product_uuid' => $product->uuid,
+            'domain_uuid' => $firstDomain->uuid,
+            'plan_uuid' => $firstPlan->uuid,
+        ])->assertRedirect();
+        $this->assertDatabaseCount('invoices', 1);
     }
 
     public function test_client_subscription_setup_allows_no_interests_and_requires_an_approved_owner(): void
