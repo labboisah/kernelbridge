@@ -20,6 +20,7 @@ Route::middleware('auth:sanctum')->get('/user', fn (Request $request): UserResou
 // Code exchange is public but rate-limited; verification accepts installation-scoped credentials.
 Route::middleware(['api.request_id', 'api.security', 'throttle:12,1'])->post('/installations/activate', [InstallationActivationController::class, 'activate'])->name('installations.activate');
 Route::middleware(['api.request_id', 'api.security', 'throttle:12,1'])->post('/installations/deactivate', [InstallationActivationController::class, 'deactivate'])->name('installations.deactivate');
+Route::middleware(['api.request_id', 'api.security', 'throttle:5,1'])->post('/installations/unlink-platform-account', [InstallationActivationController::class, 'unlinkPlatformAccount'])->name('installations.unlink-platform-account');
 Route::middleware(['api.request_id', 'api.security', 'throttle:60,1'])->post('/installations/verify', [InstallationVerificationController::class, 'verify'])->name('installations.verify');
 Route::middleware(['api.request_id', 'api.security', 'throttle:12,1'])->post('/installations/operational-sync-proof', OperationalSyncProofController::class)->name('installations.operational-sync-proof');
 Route::middleware(['api.request_id', 'api.security', 'throttle:60,1'])->get('/licensing/products/{code}/policy', [ProductIntegrationController::class, 'licensingPolicy'])->name('licensing.policy.show');

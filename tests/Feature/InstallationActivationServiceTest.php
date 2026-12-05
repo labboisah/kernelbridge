@@ -710,6 +710,90 @@ final class InstallationActivationServiceTest extends TestCase
             ->assertJsonPath('error.code', 'installation_not_found');
     }
 
+    public function test_installation_bearer_can_unlink_its_platform_account_and_revoke_all_linked_access(): void
+    {
+        [$product, $license] = $this->licenseFixture(3);
+        $product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $client = ApiClient::query()->create([
+            'product_id' => $product->id,
+            'name' => 'Trusted platform backend',
+            'is_active' => true,
+            'rate_limit_per_minute' => 120,
+            'scopes' => ['licensing:account-link'],
+        ]);
+        $platformCredential = app(ApiCredentialService::class)->issue($client, 'platform-backend');
+        $businessUuid = (string) Str::uuid();
+        $link = $this->withToken($platformCredential['token'])
+            ->postJson('/api/v1/platform/account-links/requests', [
+                'activation_code' => app(LicenseService::class)->key($license),
+                'business_uuid' => $businessUuid,
+            ])->assertOk()->json('data');
+
+        $installationUuid = (string) Str::uuid();
+        $activationCode = $this->withToken($platformCredential['token'])
+            ->postJson('/api/v1/platform/account-links/'.$link['uuid'].'/activation-codes', [
+                'installation_uuid' => $installationUuid,
+                'device_name' => 'MediSphere server',
+            ])->assertCreated()->json('data.activation_code');
+        $activation = $this->postJson('/api/v1/installations/activate', [
+            'activation_code' => $activationCode,
+            'product_code' => $product->code,
+            'installation_uuid' => $installationUuid,
+        ])->assertCreated()->json('data');
+
+        $pendingInstallationUuid = (string) Str::uuid();
+        $this->withToken($platformCredential['token'])
+            ->postJson('/api/v1/platform/account-links/'.$link['uuid'].'/activation-codes', [
+                'installation_uuid' => $pendingInstallationUuid,
+                'device_name' => 'Pending MediSphere server',
+            ])->assertCreated();
+
+        $this->postJson('/api/v1/installations/unlink-platform-account')
+            ->assertUnauthorized()
+            ->assertJsonPath('error.code', 'invalid_credential');
+
+        $this->withToken($activation['credential'])
+            ->postJson('/api/v1/installations/unlink-platform-account')
+            ->assertOk()
+            ->assertJsonPath('data.link_uuid', $link['uuid'])
+            ->assertJsonPath('data.business_uuid', $businessUuid)
+            ->assertJsonPath('data.status', 'revoked')
+            ->assertJsonPath('data.installations_revoked', 1)
+            ->assertJsonPath('data.activation_codes_revoked', 1);
+
+        $this->assertDatabaseHas('license_platform_account_links', [
+            'uuid' => $link['uuid'],
+            'status' => 'revoked',
+        ]);
+        $this->assertDatabaseHas('license_installations', [
+            'installation_uuid' => $installationUuid,
+            'status' => 'revoked',
+        ]);
+        $this->assertDatabaseHas('license_activation_codes', [
+            'bound_installation_uuid' => $pendingInstallationUuid,
+            'status' => 'revoked',
+        ]);
+        $this->withToken($activation['credential'])->postJson('/api/v1/installations/verify')
+            ->assertForbidden()
+            ->assertJsonPath('error.code', 'installation_revoked');
+    }
+
+    public function test_installation_bearer_without_a_platform_account_cannot_unlink(): void
+    {
+        [$product, $license] = $this->licenseFixture();
+        $issued = app(InstallationActivationService::class)->issueCode($license);
+        $activation = $this->postJson('/api/v1/installations/activate', [
+            'activation_code' => $issued['code'],
+            'product_code' => $product->code,
+            'installation_uuid' => (string) Str::uuid(),
+        ])->assertCreated()->json('data');
+
+        $this->withToken($activation['credential'])
+            ->postJson('/api/v1/installations/unlink-platform-account')
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'platform_account_not_linked');
+    }
+
     public function test_unbound_platform_enrollment_code_binds_first_server_and_preserves_account_entitlements(): void
     {
         [$product, $license] = $this->licenseFixture(1);
