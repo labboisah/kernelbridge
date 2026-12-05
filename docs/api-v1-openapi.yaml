@@ -129,7 +129,7 @@ paths:
   /platform/account-links/requests:
     post:
       summary: Link a product license to one platform business
-      description: Requires licensing:account-link scope. The link is bound to the authenticated product and business UUID. Supply exactly one license_uuid or activation_code.
+      description: Requires licensing:account-link scope. The link is bound to the authenticated product and business UUID. Supply exactly one license_uuid or activation_code; activation_code must be the KernelBridge license activation key, not an installation-bound activation code.
       requestBody:
         required: true
         content:

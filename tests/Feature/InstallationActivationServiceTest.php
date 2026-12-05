@@ -499,6 +499,13 @@ final class InstallationActivationServiceTest extends TestCase
         $businessUuid = (string) Str::uuid();
         $activationCode = app(LicenseService::class)->key($license);
         $this->assertNotNull($activationCode);
+        $this->withToken($issuedCredential['token'])->postJson('/api/v1/platform/account-links/requests', [
+            'activation_code' => 'KBI-INVALID-INSTALLATION-CODE',
+            'business_uuid' => $businessUuid,
+        ])->assertUnprocessable()
+            ->assertJsonPath('error.code', 'activation_code_invalid')
+            ->assertJsonPath('error.message', 'Use the KernelBridge license activation key to link an account; installation-bound activation codes are not accepted here.');
+
         $link = $this->withToken($issuedCredential['token'])->postJson('/api/v1/platform/account-links/requests', [
             'activation_code' => $activationCode,
             'business_uuid' => $businessUuid,
@@ -592,7 +599,7 @@ final class InstallationActivationServiceTest extends TestCase
 
         $replacement = $this->withToken($issuedCredential['token'])
             ->postJson('/api/v1/platform/account-links/requests', [
-                'license_uuid' => $license->uuid,
+                'activation_code' => $activationCode,
                 'business_uuid' => $businessUuid,
             ])
             ->assertOk()

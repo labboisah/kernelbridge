@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 final class PlatformAccountLinkController extends Controller
 {
@@ -35,6 +36,17 @@ final class PlatformAccountLinkController extends Controller
                 : $links->request($client, $data['license_uuid'], $data['business_uuid']);
         } catch (PlatformAccountLinkException $exception) {
             return ApiResponse::error($request, $exception->errorCode, $exception->getMessage(), $exception->status);
+        } catch (ValidationException $exception) {
+            if (! isset($data['activation_code'])) {
+                throw $exception;
+            }
+
+            return ApiResponse::error(
+                $request,
+                'activation_code_invalid',
+                'Use the KernelBridge license activation key to link an account; installation-bound activation codes are not accepted here.',
+                422,
+            );
         }
 
         return ApiResponse::success($request, $link, $link['status'] === 'pending' ? 202 : 200);

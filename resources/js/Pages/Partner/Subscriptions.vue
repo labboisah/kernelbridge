@@ -114,6 +114,7 @@ const deleteSubscription = subscription => {
                 <section class="mt-4 rounded-lg border border-slate-200 p-4">
                     <h3 class="font-semibold">Linked platform accounts</h3>
                     <p class="mt-1 text-xs text-slate-600">A new link request must be initiated from the client's product before it can be approved here.</p>
+                    <p v-if="['hybrid', 'platform_account'].includes(subscription.product.licensing_mode)" class="mt-1 text-xs text-slate-600">To relink an account, use the Platform link key below, not an installation code.</p>
                     <ul v-if="subscription.platform_account_links.length" class="mt-2 divide-y divide-slate-100">
                         <li v-for="link in subscription.platform_account_links" :key="link.uuid" class="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                             <div>
@@ -142,7 +143,7 @@ const deleteSubscription = subscription => {
                     {{ processing === subscription.uuid ? 'Generating code...' : (subscription.has_issued_activation_code ? (subscription.customer.email ? 'Generate and re-email code' : 'Generate replacement code') : (subscription.customer.email ? 'Generate and email code' : 'Generate installation code')) }}
                 </button>
                 <button v-if="subscription.can_email_activation_key" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription, 'activation')">
-                    {{ processing === subscription.uuid ? 'Sending code...' : (subscription.customer.email ? (subscription.product.licensing_mode === 'legacy' ? 'Email / re-email activation key' : 'Generate / re-email activation code') : 'Show activation code') }}
+                    {{ processing === subscription.uuid ? 'Sending key...' : (subscription.customer.email ? (subscription.product.licensing_mode === 'legacy' ? 'Email / re-email activation key' : 'Email / re-email Platform link key') : (subscription.product.licensing_mode === 'legacy' ? 'Show activation key' : 'Show Platform link key')) }}
                 </button>
                 <section v-if="subscription.pending_plan_change" class="mt-4 rounded-lg bg-amber-50 p-4 text-sm">
                     <p>Pending plan change · invoice {{ subscription.pending_plan_change.invoice_number }} · balance {{ subscription.pending_plan_change.currency }} {{ subscription.pending_plan_change.balance }}</p>
