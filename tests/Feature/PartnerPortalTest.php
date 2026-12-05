@@ -545,6 +545,43 @@ class PartnerPortalTest extends TestCase
         $this->assertSame('pending', $otherLink->fresh()->status);
     }
 
+    public function test_partner_without_license_manage_permission_can_unlink_its_own_platform_account(): void
+    {
+        $partner = $this->agent();
+        foreach ($partner->roles as $role) {
+            $role->revokePermissionTo('partner.license.manage');
+        }
+
+        $otherPartner = $this->agent();
+        $client = $this->client($partner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
+        $license->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $link = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'business_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'status' => 'approved',
+        ]);
+
+        $this->actingAs($partner)->get('/partner/subscriptions')->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.can_manage_platform_links', false)
+            ->where('subscriptions.data.0.can_unlink_platform_account', true)
+            ->where('subscriptions.data.0.platform_account_links.0.status', 'approved'));
+
+        $this->actingAs($otherPartner)->post(route('partner.subscriptions.platform-account-links.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+        ]))->assertNotFound();
+        $this->assertSame('approved', $link->fresh()->status);
+
+        $this->actingAs($partner)->post(route('partner.subscriptions.platform-account-links.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+        ]))->assertRedirect()->assertSessionHas('success');
+        $this->assertSame('revoked', $link->fresh()->status);
+    }
+
     public function test_partner_can_deactivate_installation_and_unlink_whole_account_in_platform_account_mode(): void
     {
         $partner = $this->agent();

@@ -129,8 +129,8 @@ const deleteSubscription = subscription => {
                                 </div>
                                 <p v-else class="mt-2 text-xs text-slate-500">No installations registered.</p>
                             </div>
-                            <div v-if="subscription.can_manage_platform_links" class="flex gap-3">
-                                <button v-if="link.status === 'pending'" type="button" class="font-semibold text-cyan-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'approve')">Approve</button>
+                            <div class="flex gap-3">
+                                <button v-if="subscription.can_manage_platform_links && link.status === 'pending'" type="button" class="font-semibold text-cyan-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'approve')">Approve</button>
                                 <button v-if="subscription.can_unlink_platform_account && ['pending', 'approved', 'rejected'].includes(link.status)" type="button" class="font-semibold text-red-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'revoke')">Unlink whole account</button>
                             </div>
                         </li>

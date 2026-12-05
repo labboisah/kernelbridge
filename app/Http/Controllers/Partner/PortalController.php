@@ -304,8 +304,7 @@ class PortalController extends Controller
                             ])->values()->all(),
                         ])->values()->all() ?? [],
                     'can_manage_platform_links' => $request->user()->can('partner.license.manage'),
-                    'can_unlink_platform_account' => $request->user()->can('partner.license.manage')
-                        && in_array($subscription->product->licensing_mode, ['hybrid', 'platform_account'], true),
+                    'can_unlink_platform_account' => in_array($subscription->product->licensing_mode, ['hybrid', 'platform_account'], true),
                     'can_change_plan' => $subscription->status->value === 'active'
                         && $request->user()->can('partner.subscription.create')
                         && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
