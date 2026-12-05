@@ -101,6 +101,12 @@ If KernelBridge returns `activation_limit_reached`, the client must show or expo
 This license has reached its device activation limit. Deactivate another installation in KernelBridge before trying again.
 ```
 
+## Platform-account unlink
+
+A client installation linked to a platform account may unlink that account by sending `POST /api/v1/installations/unlink-platform-account` with its installation-scoped bearer credential and the `X-KernelBridge-Product` header. KernelBridge resolves the account link from the authenticated installation; do not send a client-supplied link UUID or use a product-wide API credential. An installation without an account link receives `409 platform_account_not_linked`; an invalid installation credential receives `401 invalid_credential`.
+
+Unlinking revokes the associated account link, every active installation on that link, and its unused activation codes. The response includes the revoked link and business UUIDs plus installation and activation-code counts. The client must warn that other linked servers will lose access and mark its local license deactivated only after KernelBridge confirms success. On request failure, retain local state and show an actionable error.
+
 ## Verification Flow
 
 Normal user requests should use local state. They must not call KernelBridge on every page load.
