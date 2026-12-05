@@ -8,10 +8,13 @@ use App\Domain\Documents\DocumentAssets;
 use App\Domain\Finance\Services\FlutterwavePaymentService;
 use App\Domain\Finance\Services\InvoiceManager;
 use App\Domain\Finance\Services\PaymentManager;
+use App\Domain\Licensing\Exceptions\PlatformAccountLinkException;
 use App\Domain\Licensing\Services\InstallationActivationService;
 use App\Domain\Licensing\Services\LicenseService;
 use App\Domain\Licensing\Services\PackagePurchaseService;
+use App\Domain\Licensing\Services\PlatformAccountLinkService;
 use App\Domain\Partners\ClientInvitationService;
+use App\Domain\Partners\PartnerClientDeletionService;
 use App\Domain\Partners\PartnerClientNotifications;
 use App\Domain\Partners\PartnerQualificationService;
 use App\Domain\Subscriptions\Services\SubscriptionService;
@@ -27,6 +30,7 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Lead;
 use App\Models\LicenseActivationCode;
+use App\Models\LicensePlatformAccountLink;
 use App\Models\PartnerApplication;
 use App\Models\PartnerCommission;
 use App\Models\PartnerNetworkCommission;
@@ -127,6 +131,7 @@ class PortalController extends Controller
                 ])
                 ->latest()->paginate(20),
             'products' => Product::published()->get(['id', 'name']),
+            'canDeleteClients' => $request->user()->can('partner.client.delete'),
         ]);
     }
 
@@ -202,6 +207,17 @@ class PortalController extends Controller
         return back()->with('success', 'Client invitation queued for delivery.');
     }
 
+    public function deleteCustomer(Request $request, string $customer, PartnerClientDeletionService $deletions): RedirectResponse
+    {
+        $client = $this->client($request, $customer);
+        $result = $deletions->deleteClient($client, $request->user());
+        $message = $result === 'archived'
+            ? 'Client archived because financial history must be retained. Active subscriptions were cancelled.'
+            : 'Client and its unused subscription and licensing records were deleted.';
+
+        return redirect()->route('partner.customers')->with('success', $message);
+    }
+
     public function createCustomerSubscription(Request $request, string $customer)
     {
         $client = $this->client($request, $customer)->load('products:id,name');
@@ -228,6 +244,7 @@ class PortalController extends Controller
                 'plan:id,name',
                 'license:id,subscription_id,status,metadata',
                 'license.activationCodes:id,software_license_id,license_platform_account_link_id,bound_installation_uuid,status,expires_at,created_at',
+                'license.platformAccountLinks:id,uuid,software_license_id,business_uuid,status,approved_at,created_at',
                 'planChangeOrders' => fn ($query) => $query->where('status', 'pending')
                     ->whereHas('invoice', fn ($invoice) => $invoice->whereNotIn('status', ['cancelled', 'refunded']))
                     ->with('invoice:id,uuid,invoice_number,status,amount_paid,balance,currency'),
@@ -242,6 +259,7 @@ class PortalController extends Controller
             ->groupBy('product_id');
 
         return Inertia::render('Partner/Subscriptions', [
+            'canDeleteSubscriptions' => $request->user()->can('partner.subscription.delete'),
             'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct, $request, $licenses): array {
                 $pendingPlanChange = $subscription->planChangeOrders->first();
 
@@ -265,6 +283,15 @@ class PortalController extends Controller
                     'has_issued_activation_code' => $subscription->license?->activationCodes->contains(fn (LicenseActivationCode $code) =>
                         $code->license_platform_account_link_id === null
                         && $code->status === 'issued') ?? false,
+                    'platform_account_links' => $subscription->license?->platformAccountLinks
+                        ->map(fn (LicensePlatformAccountLink $link): array => [
+                            'uuid' => $link->uuid,
+                            'business_uuid' => $link->business_uuid,
+                            'status' => $link->status,
+                            'approved_at' => $link->approved_at?->toIso8601String(),
+                            'created_at' => $link->created_at?->toIso8601String(),
+                        ])->values()->all() ?? [],
+                    'can_manage_platform_links' => $request->user()->can('partner.license.manage'),
                     'can_change_plan' => $subscription->status->value === 'active'
                         && $request->user()->can('partner.subscription.create')
                         && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
@@ -291,6 +318,57 @@ class PortalController extends Controller
                 ];
             }),
         ]);
+    }
+
+    public function deleteSubscription(Request $request, Subscription $subscription, PartnerClientDeletionService $deletions): RedirectResponse
+    {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        $result = $deletions->deleteOrCancelSubscription($subscription, $request->user());
+        $message = $result === 'cancelled'
+            ? 'Subscription cancelled. Its financial and licensing history was retained.'
+            : 'Subscription and its unused licensing records were deleted.';
+
+        return back()->with('success', $message);
+    }
+
+    public function approvePlatformAccountLink(
+        Request $request,
+        Subscription $subscription,
+        LicensePlatformAccountLink $link,
+        PlatformAccountLinkService $links,
+    ): RedirectResponse {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        abort_unless($subscription->license()->whereKey($link->software_license_id)->exists(), 404);
+
+        try {
+            $links->approve($link, $request->user(), 'partner_approval');
+        } catch (PlatformAccountLinkException $exception) {
+            throw ValidationException::withMessages(['platform_account_link' => $exception->getMessage()]);
+        }
+
+        return back()->with('success', 'Product platform account link approved.');
+    }
+
+    public function revokePlatformAccountLink(
+        Request $request,
+        Subscription $subscription,
+        LicensePlatformAccountLink $link,
+        PlatformAccountLinkService $links,
+    ): RedirectResponse {
+        $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
+        abort_unless($subscription->license()->whereKey($link->software_license_id)->exists(), 404);
+
+        try {
+            $result = $links->revoke($link, $request->user(), source: 'partner_portal');
+        } catch (PlatformAccountLinkException $exception) {
+            throw ValidationException::withMessages(['platform_account_link' => $exception->getMessage()]);
+        }
+
+        $message = $result['installations_revoked'] > 0
+            ? 'Platform account unlinked. Its installations were revoked and their seats released.'
+            : 'Platform account unlinked. Any unused activation codes were revoked.';
+
+        return back()->with('success', $message);
     }
 
     public function changeSubscriptionPlan(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes)

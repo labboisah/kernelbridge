@@ -178,14 +178,20 @@ final class PlatformAccountLinkService
         ];
     }
 
-    public function approve(LicensePlatformAccountLink $link, User $actor): LicensePlatformAccountLink
-    {
-        return $this->markApproved($link, $actor);
+    public function approve(
+        LicensePlatformAccountLink $link,
+        User $actor,
+        string $authorizationMethod = 'customer_approval',
+    ): LicensePlatformAccountLink {
+        return $this->markApproved($link, $actor, $authorizationMethod);
     }
 
-    private function markApproved(LicensePlatformAccountLink $link, ?User $actor): LicensePlatformAccountLink
-    {
-        return DB::transaction(function () use ($link, $actor): LicensePlatformAccountLink {
+    private function markApproved(
+        LicensePlatformAccountLink $link,
+        ?User $actor,
+        string $authorizationMethod = 'customer_approval',
+    ): LicensePlatformAccountLink {
+        return DB::transaction(function () use ($link, $actor, $authorizationMethod): LicensePlatformAccountLink {
             $license = SoftwareLicense::query()->with('product')->lockForUpdate()->findOrFail($link->software_license_id);
             $product = Product::query()->whereKey($license->product_id)->lockForUpdate()->firstOrFail();
             $link = LicensePlatformAccountLink::query()->whereKey($link->id)->lockForUpdate()->firstOrFail();
@@ -229,7 +235,7 @@ final class PlatformAccountLinkService
                 'license_uuid' => $license->uuid,
                 'product_uuid' => $product->uuid,
                 'business_uuid' => $link->business_uuid,
-                'authorization_method' => $actor ? 'customer_approval' : 'trusted_platform_credential',
+                'authorization_method' => $actor ? $authorizationMethod : 'trusted_platform_credential',
             ], $link);
 
             return $link;
@@ -256,9 +262,13 @@ final class PlatformAccountLinkService
     }
 
     /** @return array{status: string, installations_revoked: int, activation_codes_revoked: int} */
-    public function revoke(LicensePlatformAccountLink $link, ?User $actor, ?string $apiClientUuid = null): array
-    {
-        return DB::transaction(function () use ($link, $actor, $apiClientUuid): array {
+    public function revoke(
+        LicensePlatformAccountLink $link,
+        ?User $actor,
+        ?string $apiClientUuid = null,
+        ?string $source = null,
+    ): array {
+        return DB::transaction(function () use ($link, $actor, $apiClientUuid, $source): array {
             $license = SoftwareLicense::query()->lockForUpdate()->findOrFail($link->software_license_id);
             $product = Product::query()->whereKey($license->product_id)->lockForUpdate()->firstOrFail();
             $link = LicensePlatformAccountLink::query()->whereKey($link->id)->lockForUpdate()->firstOrFail();
@@ -316,7 +326,7 @@ final class PlatformAccountLinkService
                 'installations_revoked' => $installations->count(),
                 'activation_codes_revoked' => $codes->count(),
                 'seats_released' => $seatsReleased,
-                'source' => $apiClientUuid ? 'trusted_platform_credential' : 'customer_portal',
+                'source' => $source ?? ($apiClientUuid ? 'trusted_platform_credential' : 'customer_portal'),
                 'api_client_uuid' => $apiClientUuid,
             ], $link);
 

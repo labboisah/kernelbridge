@@ -6,11 +6,13 @@ use App\Domain\Finance\Services\InvoiceManager;
 use App\Domain\Finance\Services\PaymentManager;
 use App\Domain\Partners\CommissionService;
 use App\Domain\Subscriptions\Services\SubscriptionService;
-use App\Models\Customer;
 use App\Models\BillingSetting;
+use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Lead;
 use App\Models\LicenseActivationCode;
+use App\Models\LicenseInstallation;
+use App\Models\LicensePlatformAccountLink;
 use App\Models\PartnerApplication;
 use App\Models\PartnerCommission;
 use App\Models\PartnerNetworkCommission;
@@ -18,8 +20,8 @@ use App\Models\PartnerPointEntry;
 use App\Models\Plan;
 use App\Models\Product;
 use App\Models\ProspectiveCustomer;
-use App\Models\Subscription;
 use App\Models\SoftwareLicense;
+use App\Models\Subscription;
 use App\Models\SupportTeam;
 use App\Models\SupportTicket;
 use App\Models\User;
@@ -28,6 +30,7 @@ use Database\Seeders\RoleAndPermissionSeeder;
 use Database\Seeders\SupportTeamSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -427,6 +430,136 @@ class PartnerPortalTest extends TestCase
             ->where('codes.data.0.customer', $client->name)
             ->where('codes.data.0.status', 'expired')
             ->missing('codes.data.0.code_hash')->missing('codes.data.0.code_lookup'));
+    }
+
+    public function test_partner_can_approve_and_unlink_platform_accounts_for_its_clients(): void
+    {
+        $partner = $this->agent();
+        $otherPartner = $this->agent();
+        $client = $this->client($partner);
+        $otherClient = $this->client($otherPartner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $otherSubscription = Subscription::factory()->create(['customer_id' => $otherClient->id]);
+        $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
+        $otherLicense = SoftwareLicense::factory()->create(['subscription_id' => $otherSubscription->id]);
+        $license->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $link = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'business_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'status' => 'pending',
+        ]);
+        $otherLink = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $otherLicense->id,
+            'product_id' => $otherLicense->product_id,
+            'business_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'status' => 'pending',
+        ]);
+
+        $this->actingAs($partner)->get('/partner/subscriptions')->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.platform_account_links.0.uuid', $link->uuid)
+            ->where('subscriptions.data.0.platform_account_links.0.business_uuid', $link->business_uuid)
+            ->where('subscriptions.data.0.platform_account_links.0.status', 'pending'));
+        $this->post(route('partner.subscriptions.platform-account-links.approve', [$subscription->uuid, $link->uuid]))
+            ->assertRedirect()->assertSessionHas('success', 'Product platform account link approved.');
+        $this->assertSame('approved', $link->fresh()->status);
+        $approvalMetadata = json_decode(DB::table('audit_logs')
+            ->where('event', 'license.platform_account_link.approved')
+            ->where('actor_id', $partner->id)
+            ->value('metadata'), true);
+        $this->assertSame('partner_approval', $approvalMetadata['authorization_method']);
+
+        $installation = LicenseInstallation::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'license_platform_account_link_id' => $link->id,
+            'installation_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'business_uuid' => $link->business_uuid,
+            'credential_hash' => hash('sha256', 'linked-installation-secret'),
+            'credential_encrypted' => encrypt('linked-installation-secret'),
+            'status' => 'active',
+            'activated_at' => now(),
+        ]);
+        $this->post(route('partner.subscriptions.platform-account-links.revoke', [$subscription->uuid, $link->uuid]))
+            ->assertSessionHasNoErrors();
+        $this->assertSame('revoked', $link->fresh()->status);
+        $this->assertSame('revoked', $installation->fresh()->status);
+        $this->assertNull($installation->fresh()->credential_encrypted);
+        $revocationMetadata = json_decode(DB::table('audit_logs')
+            ->where('event', 'license.platform_account_link.revoked')
+            ->where('actor_id', $partner->id)
+            ->value('metadata'), true);
+        $this->assertSame('partner_portal', $revocationMetadata['source']);
+
+        $this->actingAs($otherPartner)
+            ->post(route('partner.subscriptions.platform-account-links.approve', [$subscription->uuid, $link->uuid]))
+            ->assertNotFound();
+        $this->assertSame('pending', $otherLink->fresh()->status);
+    }
+
+    public function test_partner_archives_client_and_cancels_subscriptions_when_financial_history_exists(): void
+    {
+        $partner = $this->agent();
+        $client = $this->client($partner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $invoice = $this->invoice($client);
+        $subscription->forceFill(['invoice_id' => $invoice->id])->save();
+
+        $this->actingAs($partner)
+            ->delete(route('partner.customers.destroy', $client->uuid))
+            ->assertRedirect(route('partner.customers'))
+            ->assertSessionHas('success', 'Client archived because financial history must be retained. Active subscriptions were cancelled.');
+
+        $this->assertSame('inactive', $client->fresh()->status->value);
+        $this->assertSame('cancelled', $subscription->fresh()->status->value);
+        $this->assertDatabaseHas('invoices', ['id' => $invoice->id]);
+    }
+
+    public function test_partner_deletes_unbilled_subscription_and_client_licensing_records(): void
+    {
+        $partner = $this->agent();
+        $otherPartner = $this->agent();
+        $client = $this->client($partner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
+        $license->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $link = LicensePlatformAccountLink::query()->create([
+            'software_license_id' => $license->id,
+            'product_id' => $license->product_id,
+            'business_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'status' => 'approved',
+        ]);
+
+        $this->actingAs($otherPartner)->delete(route('partner.customers.destroy', $client->uuid))->assertNotFound();
+        $this->actingAs($partner)
+            ->delete(route('partner.subscriptions.destroy', $subscription->uuid))
+            ->assertRedirect()
+            ->assertSessionHas('success', 'Subscription and its unused licensing records were deleted.');
+
+        $this->assertDatabaseMissing('subscriptions', ['id' => $subscription->id]);
+        $this->assertDatabaseMissing('software_licenses', ['id' => $license->id]);
+        $this->assertDatabaseMissing('license_platform_account_links', ['id' => $link->id]);
+
+        $this->delete(route('partner.customers.destroy', $client->uuid))
+            ->assertRedirect(route('partner.customers'));
+        $this->assertDatabaseMissing('customers', ['id' => $client->id]);
+    }
+
+    public function test_partner_subscription_delete_cancels_instead_of_removing_financial_history(): void
+    {
+        $partner = $this->agent();
+        $client = $this->client($partner);
+        $subscription = Subscription::factory()->create(['customer_id' => $client->id]);
+        $invoice = $this->invoice($client);
+        $subscription->forceFill(['invoice_id' => $invoice->id])->save();
+
+        $this->actingAs($partner)
+            ->delete(route('partner.subscriptions.destroy', $subscription->uuid))
+            ->assertRedirect()
+            ->assertSessionHas('success', 'Subscription cancelled. Its financial and licensing history was retained.');
+
+        $this->assertSame('cancelled', $subscription->fresh()->status->value);
+        $this->assertDatabaseHas('invoices', ['id' => $invoice->id]);
     }
 
     public function test_invoice_uses_catalogue_price_and_manual_payment_stays_pending(): void

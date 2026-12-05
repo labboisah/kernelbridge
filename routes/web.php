@@ -61,11 +61,15 @@ Route::prefix('partner')->name('partner.')->middleware(['auth', 'two_factor', 'v
     Route::post('/clients', [$controller, 'storeCustomer'])->middleware(['permission:partner.client.create', 'throttle:20,1'])->name('customers.store');
     Route::put('/clients/{customer}', [$controller, 'updateCustomer'])->middleware('permission:partner.client.update')->name('customers.update');
     Route::post('/clients/{customer}/invitation', [$controller, 'inviteCustomer'])->middleware(['permission:partner.client.invite', 'throttle:5,1'])->name('customers.invitation');
+    Route::delete('/clients/{customer}', [$controller, 'deleteCustomer'])->middleware('permission:partner.client.delete')->name('customers.destroy');
     Route::get('/clients/{customer}/subscriptions/create', [$controller, 'createCustomerSubscription'])->middleware('permission:partner.subscription.create')->name('customers.subscriptions.create');
     Route::get('/subscriptions', [$controller, 'subscriptions'])->middleware('permission:partner.subscription.view')->name('subscriptions');
     Route::post('/subscriptions/{subscription:uuid}/activation-code', [$controller, 'resendActivationCode'])->middleware(['permission:partner.license.view', 'throttle:5,1'])->name('subscriptions.activation-code');
     Route::post('/subscriptions/{subscription:uuid}/plan-change', [$controller, 'changeSubscriptionPlan'])->middleware(['permission:partner.subscription.create', 'throttle:10,1'])->name('subscriptions.plan-change');
     Route::post('/subscriptions/{subscription:uuid}/plan-change/cancel', [$controller, 'cancelSubscriptionPlanChange'])->middleware('permission:partner.subscription.create')->name('subscriptions.plan-change.cancel');
+    Route::post('/subscriptions/{subscription:uuid}/platform-account-links/{link:uuid}/approve', [$controller, 'approvePlatformAccountLink'])->middleware(['permission:partner.license.manage', 'throttle:10,1'])->name('subscriptions.platform-account-links.approve')->withoutScopedBindings();
+    Route::post('/subscriptions/{subscription:uuid}/platform-account-links/{link:uuid}/revoke', [$controller, 'revokePlatformAccountLink'])->middleware(['permission:partner.license.manage', 'throttle:10,1'])->name('subscriptions.platform-account-links.revoke')->withoutScopedBindings();
+    Route::delete('/subscriptions/{subscription:uuid}', [$controller, 'deleteSubscription'])->middleware('permission:partner.subscription.delete')->name('subscriptions.destroy');
     Route::get('/activation-codes', [$controller, 'activationCodes'])->middleware('permission:partner.license.view')->name('activation-codes');
     Route::get('/invoices', [$controller, 'invoices'])->middleware('permission:partner.invoice.view')->name('invoices');
     Route::post('/invoices', [$controller, 'storeInvoice'])->middleware(['permission:partner.invoice.create', 'throttle:10,1'])->name('invoices.store');

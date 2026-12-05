@@ -2,10 +2,10 @@
 import PartnerLayout from '@/Layouts/PartnerLayout.vue';
 import Pagination from '@/Components/Partner/Pagination.vue';
 import FormErrors from '@/Components/Partner/FormErrors.vue';
-import { Link, useForm } from '@inertiajs/vue3';
+import { Link, router, useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
-defineProps({ customers: Object, products: Array });
+defineProps({ customers: Object, products: Array, canDeleteClients: Boolean });
 const organizationTypes = [
     ['school', 'School'], ['university', 'University'], ['healthcare', 'Healthcare'], ['business', 'Business'],
     ['hospitality', 'Hospitality'], ['government', 'Government'], ['nonprofit', 'Nonprofit'], ['other', 'Other'],
@@ -14,6 +14,7 @@ const editing = ref(null);
 const creating = ref(false);
 const form = useForm({ name: '', email: '', phone: '' });
 const invitation = useForm({});
+const deletingClient = ref(null);
 const newClient = useForm({
     name: '', type: 'organization', email: '', phone: '', contact_name: '', contact_role: '',
     organization_type: '', estimated_number_of_users: '', billing_address: '',
@@ -51,6 +52,14 @@ const submitNew = () => newClient.post(route('partner.customers.store'), {
 const sendInvitation = client => invitation.post(route('partner.customers.invitation', client.uuid), {
     preserveScroll: true,
 });
+const deleteClient = client => {
+    if (!confirm(`Delete ${client.name}? If financial history exists, the client will be archived and active subscriptions cancelled; otherwise unused client and licensing records will be deleted.`)) return;
+    deletingClient.value = client.uuid;
+    router.delete(route('partner.customers.destroy', client.uuid), {
+        preserveScroll: true,
+        onFinish: () => { deletingClient.value = null; },
+    });
+};
 </script>
 
 <template>
@@ -125,7 +134,7 @@ const sendInvitation = client => invitation.post(route('partner.customers.invita
             <article v-for="client in customers.data" :key="client.uuid" class="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white p-5">
                 <div>
                     <h2 class="font-bold">{{ client.name }}</h2>
-                    <p class="text-sm text-slate-600">{{ client.customer_number }} · {{ client.email || 'No email' }} · {{ client.phone || 'No phone' }}</p>
+                    <p class="text-sm text-slate-600">{{ client.customer_number }} · {{ client.email || 'No email' }} · {{ client.phone || 'No phone' }} · {{ client.status }}</p>
                     <details class="mt-2 text-sm text-slate-600">
                         <summary class="cursor-pointer font-semibold text-cyan-700">Business and product details</summary>
                         <dl class="mt-2 space-y-1">
@@ -150,6 +159,9 @@ const sendInvitation = client => invitation.post(route('partner.customers.invita
                     <Link :href="route('partner.customers.subscriptions.create', client.uuid)" class="rounded-lg bg-[#0B3D6E] px-4 py-2 font-semibold text-white">Add subscription</Link>
                     <button class="font-bold text-cyan-700" :disabled="invitation.processing" @click="sendInvitation(client)">Send client invitation</button>
                     <button class="font-bold text-cyan-700" @click="edit(client)">Edit</button>
+                    <button v-if="canDeleteClients" class="font-bold text-red-700 disabled:opacity-50" :disabled="deletingClient === client.uuid" @click="deleteClient(client)">
+                        {{ deletingClient === client.uuid ? 'Deleting...' : 'Delete client' }}
+                    </button>
                 </div>
             </article>
             <p v-if="!customers.data.length" class="rounded-xl bg-white p-5 text-slate-600">No clients yet. Register a client or win a CRM opportunity to add one.</p>

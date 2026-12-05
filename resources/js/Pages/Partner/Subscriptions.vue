@@ -4,7 +4,7 @@ import Pagination from '@/Components/Partner/Pagination.vue';
 import { Link, router } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
-defineProps({ subscriptions: Object });
+defineProps({ subscriptions: Object, canDeleteSubscriptions: Boolean });
 const date = value => value ? new Date(value).toLocaleDateString() : 'Not set';
 const processing = ref(null);
 const activePlanChange = ref(null);
@@ -48,6 +48,26 @@ const cancelPlanChange = subscription => {
         onFinish: () => { processing.value = null; },
     });
 };
+const managePlatformLink = (subscription, link, action) => {
+    const approve = action === 'approve';
+    const prompt = approve
+        ? `Approve linking platform account ${link.business_uuid}?`
+        : `Unlink platform account ${link.business_uuid}? Its active installations and unused activation codes will be revoked.`;
+    if (!confirm(prompt)) return;
+    processing.value = subscription.uuid;
+    router.post(route(`partner.subscriptions.platform-account-links.${action}`, [subscription.uuid, link.uuid]), {}, {
+        preserveScroll: true,
+        onFinish: () => { processing.value = null; },
+    });
+};
+const deleteSubscription = subscription => {
+    if (!confirm(`Delete ${subscription.subscription_number}? If financial history exists, this will cancel the subscription and retain its invoices and licensing history.`)) return;
+    processing.value = subscription.uuid;
+    router.delete(route('partner.subscriptions.destroy', subscription.uuid), {
+        preserveScroll: true,
+        onFinish: () => { processing.value = null; },
+    });
+};
 </script>
 
 <template>
@@ -78,6 +98,23 @@ const cancelPlanChange = subscription => {
                 <h2 class="font-bold">{{ subscription.customer.name }} · {{ subscription.product.name }}</h2>
                 <p class="mt-2 text-sm text-slate-600">{{ subscription.subscription_number }} · {{ subscription.plan.name }} · {{ subscription.status }}</p>
                 <p class="mt-2 text-sm text-slate-600">Starts {{ date(subscription.starts_at) }} · {{ subscription.billing_cycle === 'lifetime' ? 'Lifetime access with no expiry' : `Ends ${date(subscription.ends_at)}` }}</p>
+                <section class="mt-4 rounded-lg border border-slate-200 p-4">
+                    <h3 class="font-semibold">Linked platform accounts</h3>
+                    <p class="mt-1 text-xs text-slate-600">A new link request must be initiated from the client's product before it can be approved here.</p>
+                    <ul v-if="subscription.platform_account_links.length" class="mt-2 divide-y divide-slate-100">
+                        <li v-for="link in subscription.platform_account_links" :key="link.uuid" class="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                            <div>
+                                <p class="font-mono text-slate-800">{{ link.business_uuid }}</p>
+                                <p class="text-xs capitalize text-slate-500">{{ link.status.replaceAll('_', ' ') }}<span v-if="link.approved_at"> · approved {{ date(link.approved_at) }}</span></p>
+                            </div>
+                            <div v-if="subscription.can_manage_platform_links" class="flex gap-3">
+                                <button v-if="link.status === 'pending'" type="button" class="font-semibold text-cyan-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'approve')">Approve</button>
+                                <button v-if="['pending', 'approved', 'rejected'].includes(link.status)" type="button" class="font-semibold text-red-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="managePlatformLink(subscription, link, 'revoke')">Unlink</button>
+                            </div>
+                        </li>
+                    </ul>
+                    <p v-else class="mt-2 text-sm text-slate-500">No platform accounts are linked.</p>
+                </section>
                 <p v-if="(subscription.can_generate_activation_code || subscription.can_email_activation_key) && !subscription.customer.email" class="mt-2 text-sm text-amber-700">No client email is on file; the credential will only be shown here.</p>
                 <button v-if="subscription.can_generate_activation_code" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
                     {{ processing === subscription.uuid ? 'Generating code...' : (subscription.has_issued_activation_code ? (subscription.customer.email ? 'Generate and re-email code' : 'Generate replacement code') : (subscription.customer.email ? 'Generate and email code' : 'Generate installation code')) }}
@@ -106,6 +143,9 @@ const cancelPlanChange = subscription => {
                         </button>
                     </form>
                 </div>
+                <button v-if="canDeleteSubscriptions" type="button" class="mt-4 rounded-lg border border-red-300 px-4 py-2 text-sm font-bold text-red-700 disabled:opacity-50" :disabled="processing === subscription.uuid" @click="deleteSubscription(subscription)">
+                    {{ processing === subscription.uuid ? 'Processing...' : 'Delete subscription' }}
+                </button>
             </article>
             <p v-if="!subscriptions.data.length" class="rounded-xl bg-white p-5 text-slate-600">No client subscriptions yet.</p>
         </div>
