@@ -489,7 +489,7 @@ class PartnerPortalTest extends TestCase
         $otherSubscription = Subscription::factory()->create(['customer_id' => $otherClient->id]);
         $license = SoftwareLicense::factory()->create(['subscription_id' => $subscription->id]);
         $otherLicense = SoftwareLicense::factory()->create(['subscription_id' => $otherSubscription->id]);
-        $license->product->forceFill(['licensing_mode' => 'platform_account'])->save();
+        $license->product->forceFill(['licensing_mode' => 'hybrid'])->save();
         $link = LicensePlatformAccountLink::query()->create([
             'software_license_id' => $license->id,
             'product_id' => $license->product_id,
@@ -506,7 +506,8 @@ class PartnerPortalTest extends TestCase
         $this->actingAs($partner)->get('/partner/subscriptions')->assertInertia(fn (Assert $page) => $page
             ->where('subscriptions.data.0.platform_account_links.0.uuid', $link->uuid)
             ->where('subscriptions.data.0.platform_account_links.0.business_uuid', $link->business_uuid)
-            ->where('subscriptions.data.0.platform_account_links.0.status', 'pending'));
+            ->where('subscriptions.data.0.platform_account_links.0.status', 'pending')
+            ->where('subscriptions.data.0.can_unlink_platform_account', true));
         $this->post(route('partner.subscriptions.platform-account-links.approve', [$subscription->uuid, $link->uuid]))
             ->assertRedirect()->assertSessionHas('success', 'Product platform account link approved.');
         $this->assertSame('approved', $link->fresh()->status);
@@ -585,7 +586,14 @@ class PartnerPortalTest extends TestCase
         $this->actingAs($partner)->get('/partner/subscriptions')->assertInertia(fn (Assert $page) => $page
             ->where('subscriptions.data.0.platform_account_links.0.installations.0.installation_uuid', $installationUuid)
             ->where('subscriptions.data.0.platform_account_links.0.installations.0.device_name', 'Old workstation')
-            ->where('subscriptions.data.0.platform_account_links.0.installations.0.can_revoke', true));
+            ->where('subscriptions.data.0.platform_account_links.0.installations.0.can_revoke', true)
+            ->where('subscriptions.data.0.can_unlink_platform_account', false));
+
+        $this->post(route('partner.subscriptions.platform-account-links.revoke', [
+            $subscription->uuid,
+            $link->uuid,
+        ]))->assertNotFound();
+        $this->assertSame('approved', $link->fresh()->status);
 
         $this->post(route('partner.subscriptions.platform-account-links.installations.revoke', [
             $subscription->uuid,
