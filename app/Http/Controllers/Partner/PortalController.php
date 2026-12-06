@@ -229,10 +229,18 @@ class PortalController extends Controller
                 'name' => $client->name,
                 'interested_product_ids' => $client->products->pluck('id'),
             ],
-            'products' => Product::published()->get(['id', 'name']),
-            'plans' => Plan::publiclyAvailable()->whereNotNull('price')
-                ->whereHas('product', fn ($query) => $query->published())
-                ->get(['uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle']),
+            'products' => Product::published()
+                ->whereHas('domains', fn ($domains) => $domains
+                    ->where('is_active', true)
+                    ->whereHas('plans', fn ($plans) => $plans->publiclyAvailable()->whereNotNull('price')))
+                ->with(['domains' => fn ($domains) => $domains
+                    ->where('is_active', true)
+                    ->whereHas('plans', fn ($plans) => $plans->publiclyAvailable()->whereNotNull('price'))
+                    ->with(['plans' => fn ($plans) => $plans->publiclyAvailable()
+                        ->whereNotNull('price')
+                        ->select(['plans.id', 'plans.uuid', 'plans.product_id', 'plans.name', 'plans.price', 'plans.setup_fee', 'plans.currency', 'plans.billing_cycle'])])])
+                ->orderBy('products.id')
+                ->get(['id', 'uuid', 'name']),
         ]);
     }
 

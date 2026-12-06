@@ -349,9 +349,21 @@ class PartnerPortalTest extends TestCase
         $client->products()->attach($interests->modelKeys());
         $otherProduct = Product::factory()->create(['status' => 'active']);
         $inactiveProduct = Product::factory()->create(['status' => 'inactive']);
+        $selectedDomain = ProductDomain::query()->create([
+            'product_id' => $interests[0]->id, 'name' => 'Clinics', 'slug' => 'clinics',
+        ]);
+        $secondDomain = ProductDomain::query()->create([
+            'product_id' => $interests[1]->id, 'name' => 'Hospitals', 'slug' => 'hospitals',
+        ]);
+        $otherDomain = ProductDomain::query()->create([
+            'product_id' => $otherProduct->id, 'name' => 'Clinics', 'slug' => 'clinics',
+        ]);
         $selectedPlan = Plan::factory()->create(['product_id' => $interests[0]->id, 'price' => '5000.00']);
-        Plan::factory()->create(['product_id' => $interests[1]->id]);
-        Plan::factory()->create(['product_id' => $otherProduct->id]);
+        $secondPlan = Plan::factory()->create(['product_id' => $interests[1]->id]);
+        $otherPlan = Plan::factory()->create(['product_id' => $otherProduct->id]);
+        $selectedPlan->domains()->sync([$selectedDomain->id]);
+        $secondPlan->domains()->sync([$secondDomain->id]);
+        $otherPlan->domains()->sync([$otherDomain->id]);
         $inactivePlan = $selectedPlan->replicate(['uuid']);
         $inactivePlan->product_id = $inactiveProduct->id;
         $inactivePlan->save();
@@ -365,11 +377,16 @@ class PartnerPortalTest extends TestCase
                 ->where('customer.uuid', $client->uuid)
                 ->where('customer.interested_product_ids', $interests->modelKeys())
                 ->has('products', 3)
-                ->has('plans', 3));
+                ->where('products.0.domains.0.uuid', $selectedDomain->uuid)
+                ->where('products.0.domains.0.plans.0.uuid', $selectedPlan->uuid)
+                ->missing('plans'));
         $this->assertDatabaseCount('invoices', 0);
         $this->assertDatabaseCount('subscriptions', 0);
         $response = $this->post(route('partner.invoices.store'), [
-            'customer_uuid' => $client->uuid, 'plan_uuid' => $selectedPlan->uuid,
+            'customer_uuid' => $client->uuid,
+            'product_uuid' => $interests[0]->uuid,
+            'domain_uuid' => $selectedDomain->uuid,
+            'plan_uuid' => $selectedPlan->uuid,
         ]);
         $invoice = Invoice::firstOrFail();
         $response->assertRedirect(route('partner.invoices.show', $invoice->uuid));
@@ -438,13 +455,18 @@ class PartnerPortalTest extends TestCase
         $agent = $this->agent();
         $client = $this->client($agent);
         $product = Product::factory()->create(['status' => 'active']);
-        Plan::factory()->create(['product_id' => $product->id]);
+        $domain = ProductDomain::query()->create([
+            'product_id' => $product->id, 'name' => 'Clinics', 'slug' => 'clinics',
+        ]);
+        $plan = Plan::factory()->create(['product_id' => $product->id]);
+        $plan->domains()->sync([$domain->id]);
         $url = route('partner.customers.subscriptions.create', $client->uuid);
         $this->get($url)->assertRedirect(route('login'));
         $this->actingAs($this->agent('submitted'))->get($url)->assertForbidden();
         $this->actingAs($agent)->get($url)->assertInertia(fn (Assert $page) => $page
             ->where('customer.interested_product_ids', [])
-            ->has('products', 1)->has('plans', 1));
+            ->has('products', 1)->has('products.0.domains', 1)
+            ->has('products.0.domains.0.plans', 1)->missing('plans'));
     }
 
     public function test_client_subscriptions_and_activation_statuses_are_partner_scoped(): void
