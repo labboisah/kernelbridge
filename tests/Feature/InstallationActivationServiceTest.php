@@ -542,6 +542,18 @@ final class InstallationActivationServiceTest extends TestCase
             ->where('business_uuid', strtolower($businessUuid))
             ->count());
 
+        $this->withToken($issuedCredential['token'])
+            ->postJson('/api/v1/platform/account-links/requests', [
+                'activation_code' => $activationCode,
+                'business_uuid' => (string) Str::uuid(),
+            ])
+            ->assertConflict()
+            ->assertJsonPath('error.code', 'license_already_linked');
+        $this->assertSame(1, LicensePlatformAccountLink::query()
+            ->where('software_license_id', $license->id)
+            ->whereIn('status', ['pending', 'approved'])
+            ->count());
+
         $installationUuid = (string) Str::uuid();
         $issueRequest = [
             'installation_uuid' => $installationUuid,
