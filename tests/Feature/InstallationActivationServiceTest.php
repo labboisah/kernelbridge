@@ -620,6 +620,83 @@ final class InstallationActivationServiceTest extends TestCase
         $this->assertNotSame($link['uuid'], $replacement['uuid']);
     }
 
+    public function test_platform_account_installation_codes_use_mapped_server_limit_and_reject_at_capacity(): void
+    {
+        [$product, $license] = $this->licenseFixture(1);
+        $product->forceFill(['code' => 'MEDISPHERE', 'licensing_mode' => 'platform_account'])->save();
+        $license->subscription->entitlements()->delete();
+        config(['entitlement_framework.subscription_plan_products' => ['MEDISPHERE']]);
+
+        $grants = [
+            'medisphere.limit.max_server_installations' => [
+                'type' => 'limit',
+                'state' => 'finite',
+                'value' => 2,
+                'unit' => 'installations',
+                'scope' => 'subscription',
+            ],
+        ];
+        $catalog = EntitlementCatalogRevision::query()->create([
+            'product_id' => $product->id,
+            'schema_version' => 1,
+            'catalog_revision' => 1,
+            'catalog' => [],
+            'catalog_digest' => str_repeat('a', 64),
+            'published_at' => now(),
+        ]);
+        EntitlementPlanMapping::query()->create([
+            'plan_id' => $license->subscription->plan_id,
+            'entitlement_catalog_revision_id' => $catalog->id,
+            'source_revision' => 1,
+            'grants' => $grants,
+            'mapping_digest' => CanonicalJson::digest($grants),
+            'published_at' => now(),
+        ]);
+
+        $client = ApiClient::query()->create([
+            'product_id' => $product->id,
+            'name' => 'MediSphere platform backend',
+            'is_active' => true,
+            'rate_limit_per_minute' => 120,
+            'scopes' => ['licensing:account-link'],
+        ]);
+        $credential = app(ApiCredentialService::class)->issue($client, 'mapped-seat-limit');
+        $link = $this->withToken($credential['token'])
+            ->postJson('/api/v1/platform/account-links/requests', [
+                'activation_code' => app(LicenseService::class)->key($license),
+                'business_uuid' => (string) Str::uuid(),
+            ])->assertOk()->json('data');
+        $endpoint = '/api/v1/platform/account-links/'.$link['uuid'].'/activation-codes';
+
+        $firstUuid = (string) Str::uuid();
+        $firstCode = $this->withToken($credential['token'])
+            ->postJson($endpoint, ['installation_uuid' => $firstUuid])
+            ->assertCreated()->json('data.activation_code');
+        $this->postJson('/api/v1/installations/activate', [
+            'activation_code' => $firstCode,
+            'product_code' => $product->code,
+            'installation_uuid' => $firstUuid,
+        ])->assertCreated();
+
+        $secondUuid = (string) Str::uuid();
+        $secondCode = $this->withToken($credential['token'])
+            ->postJson($endpoint, ['installation_uuid' => $secondUuid])
+            ->assertCreated()
+            ->assertJsonPath('data.installation_uuid', $secondUuid)
+            ->json('data.activation_code');
+        $this->postJson('/api/v1/installations/activate', [
+            'activation_code' => $secondCode,
+            'product_code' => $product->code,
+            'installation_uuid' => $secondUuid,
+        ])->assertCreated();
+
+        $this->withToken($credential['token'])
+            ->postJson($endpoint, ['installation_uuid' => (string) Str::uuid()])
+            ->assertConflict()
+            ->assertJsonPath('error.code', 'installation_limit_reached');
+        $this->assertSame(2, app(InstallationSeatAllocator::class)->used($license));
+    }
+
     public function test_installation_can_deactivate_with_its_credential_and_release_its_seat_idempotently(): void
     {
         [$product, $license] = $this->licenseFixture(1);

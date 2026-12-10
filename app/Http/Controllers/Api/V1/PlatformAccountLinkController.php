@@ -102,6 +102,20 @@ final class PlatformAccountLinkController extends Controller
             );
         } catch (PlatformAccountLinkException $exception) {
             return ApiResponse::error($request, $exception->errorCode, $exception->getMessage(), $exception->status);
+        } catch (ValidationException $exception) {
+            $limitReached = collect($exception->errors())->flatten()->contains(
+                'The shared installation limit has been reached for this license.',
+            );
+            if (! $limitReached) {
+                throw $exception;
+            }
+
+            return ApiResponse::error(
+                $request,
+                'installation_limit_reached',
+                'The shared installation limit has been reached for this subscription.',
+                409,
+            );
         }
 
         return ApiResponse::success($request, $result, 201);
