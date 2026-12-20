@@ -16,13 +16,16 @@ const canGenerateCode = subscription => codeTypeFor(subscription) === 'installat
     : subscription.can_email_activation_key;
 const actionLabel = subscription => {
     const codeType = codeTypeFor(subscription);
-    if (processing.value === subscription.uuid) return codeType === 'activation' ? 'Sending activation code...' : 'Generating installation code...';
+    if (processing.value === subscription.uuid) {
+        return codeType === 'activation' && ['hybrid', 'platform_account'].includes(subscription.licensing_mode)
+            ? 'Sending Platform link code...'
+            : codeType === 'activation' ? 'Sending activation key...' : 'Generating installation code...';
+    }
     if (codeType === 'activation') {
-        if (subscription.licensing_mode === 'hybrid') {
-            return subscription.customer_has_email ? 'Generate and email activation code' : 'Show activation code';
-        }
-        if (subscription.licensing_mode === 'platform_account') {
-            return subscription.customer_has_email ? 'Email / re-email Platform link key' : 'Show Platform link key';
+        if (['hybrid', 'platform_account'].includes(subscription.licensing_mode)) {
+            return subscription.customer_has_email
+                ? (subscription.licensing_mode === 'hybrid' ? 'Generate and email Platform link code' : 'Email / re-email Platform link code')
+                : 'Show Platform link code';
         }
 
         return subscription.customer_has_email ? 'Email / re-email activation key' : 'Show activation key';
