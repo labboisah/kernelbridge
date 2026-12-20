@@ -265,6 +265,9 @@ class PortalController extends Controller
             ->whereNotNull('price')
             ->whereIn('billing_cycle', ['monthly', 'quarterly', 'semiannual', 'annual', 'lifetime'])
             ->whereIn('product_id', $subscriptions->getCollection()->pluck('product_id')->unique())
+            ->with(['domains' => fn ($query) => $query
+                ->where('is_active', true)
+                ->select(['product_domains.id', 'product_domains.uuid', 'product_domains.product_id', 'product_domains.name', 'product_domains.is_active'])])
             ->get(['id', 'uuid', 'name', 'product_id', 'price', 'setup_fee', 'currency', 'billing_cycle'])
             ->groupBy('product_id');
 
@@ -272,6 +275,26 @@ class PortalController extends Controller
             'canDeleteSubscriptions' => $request->user()->can('partner.subscription.delete'),
             'subscriptions' => $subscriptions->through(function (Subscription $subscription) use ($plansByProduct, $request, $licenses): array {
                 $pendingPlanChange = $subscription->planChangeOrders->first();
+                $availablePlans = $plansByProduct->get($subscription->product_id, collect())
+                    ->reject(fn (Plan $plan) => $plan->id === $subscription->plan_id
+                        || $plan->currency !== $subscription->currency)
+                    ->map(function (Plan $plan): ?array {
+                        $domain = $plan->domains->first();
+                        if (! $domain || $domain->product_id !== $plan->product_id) {
+                            return null;
+                        }
+
+                        return [
+                            'uuid' => $plan->uuid,
+                            'name' => $plan->name,
+                            'price' => $plan->price,
+                            'setup_fee' => $plan->setup_fee,
+                            'currency' => $plan->currency,
+                            'billing_cycle' => $plan->billing_cycle->value,
+                            'domain_uuid' => $domain->uuid,
+                            'domain_name' => $domain->name,
+                        ];
+                    })->filter()->values();
 
                 return [
                     'uuid' => $subscription->uuid,
@@ -317,17 +340,11 @@ class PortalController extends Controller
                         && $request->user()->can('partner.subscription.create')
                         && ! array_key_exists('selected_packages', $subscription->metadata ?? [])
                         && $pendingPlanChange === null,
-                    'available_plans' => $plansByProduct->get($subscription->product_id, collect())
-                        ->reject(fn (Plan $plan) => $plan->id === $subscription->plan_id
-                            || $plan->currency !== $subscription->currency)
-                        ->map(fn (Plan $plan) => [
-                            'uuid' => $plan->uuid,
-                            'name' => $plan->name,
-                            'price' => $plan->price,
-                            'setup_fee' => $plan->setup_fee,
-                            'currency' => $plan->currency,
-                            'billing_cycle' => $plan->billing_cycle->value,
-                        ])->values(),
+                    'available_domains' => $availablePlans->map(fn (array $plan) => [
+                        'uuid' => $plan['domain_uuid'],
+                        'name' => $plan['domain_name'],
+                    ])->unique('uuid')->values(),
+                    'available_plans' => $availablePlans,
                     'pending_plan_change' => $pendingPlanChange ? [
                         'invoice_uuid' => $pendingPlanChange->invoice->uuid,
                         'invoice_number' => $pendingPlanChange->invoice->invoice_number,
@@ -426,12 +443,20 @@ class PortalController extends Controller
     public function changeSubscriptionPlan(Request $request, Subscription $subscription, SubscriptionPlanChangeService $changes)
     {
         $this->clients($request)->whereKey($subscription->customer_id)->firstOrFail();
-        $data = $request->validate(['plan_uuid' => ['required', 'uuid']]);
+        $data = $request->validate([
+            'domain_uuid' => ['required', 'uuid'],
+            'plan_uuid' => ['required', 'uuid'],
+        ]);
         $plan = Plan::publiclyAvailable()
             ->whereNotNull('price')
             ->where('product_id', $subscription->product_id)
             ->where('uuid', $data['plan_uuid'])
+            ->with('domains')
             ->firstOrFail();
+        $domain = $plan->domains->firstWhere('uuid', $data['domain_uuid']);
+        if (! $domain || ! $domain->is_active || $domain->product_id !== $plan->product_id) {
+            throw ValidationException::withMessages(['domain_uuid' => 'The selected plan is not available in this domain.']);
+        }
         $invoice = $changes->request($subscription, $plan, $request->user());
 
         return $invoice

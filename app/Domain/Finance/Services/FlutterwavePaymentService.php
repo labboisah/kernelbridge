@@ -3,6 +3,7 @@
 namespace App\Domain\Finance\Services;
 
 use App\Domain\Licensing\Services\LicenseService;
+use App\Domain\Licensing\Services\PaidLicenseService;
 use App\Domain\Subscriptions\Services\SubscriptionService;
 use App\Models\Invoice;
 use App\Models\Payment;
@@ -14,7 +15,13 @@ use Illuminate\Validation\ValidationException;
 
 final readonly class FlutterwavePaymentService
 {
-    public function __construct(private FlutterwaveClient $client, private PaymentManager $payments, private SubscriptionService $subscriptions, private LicenseService $licenses) {}
+    public function __construct(
+        private FlutterwaveClient $client,
+        private PaymentManager $payments,
+        private PaidLicenseService $paidLicenses,
+        private SubscriptionService $subscriptions,
+        private LicenseService $licenses,
+    ) {}
 
     public function initialize(Invoice $invoice, User $actor): string
     {
@@ -53,6 +60,9 @@ final readonly class FlutterwavePaymentService
             throw ValidationException::withMessages(['payment' => 'Flutterwave could not verify the expected amount and currency.']);
         }
         if ($payment->status->value === 'verified') {
+            $actor = User::query()->findOrFail($payment->recorded_by);
+            $this->paidLicenses->complete($invoice, $actor);
+
             return $invoice->refresh();
         }
 

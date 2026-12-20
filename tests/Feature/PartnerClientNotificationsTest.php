@@ -12,6 +12,7 @@ use App\Models\LicenseActivationCode;
 use App\Models\PartnerApplication;
 use App\Models\PartnerClientInvitation;
 use App\Models\Plan;
+use App\Models\ProductDomain;
 use App\Models\SoftwareLicense;
 use App\Models\SubscriptionPlanChangeOrder;
 use App\Models\User;
@@ -362,6 +363,17 @@ class PartnerClientNotificationsTest extends TestCase
         [$client] = $this->registerClient($partner);
         $currentPlan = Plan::factory()->create(['price' => '10000.00']);
         $currentPlan->product->forceFill(['licensing_mode' => 'direct'])->save();
+        $domain = ProductDomain::query()->create([
+            'product_id' => $currentPlan->product_id,
+            'name' => 'General',
+            'slug' => 'general',
+        ]);
+        $otherDomain = ProductDomain::query()->create([
+            'product_id' => $currentPlan->product_id,
+            'name' => 'Other',
+            'slug' => 'other',
+        ]);
+        $currentPlan->domains()->attach($domain->id);
         $this->actingAs($partner)->post(route('partner.invoices.store'), [
             'customer_uuid' => $client->uuid,
             'plan_uuid' => $currentPlan->uuid,
@@ -388,7 +400,16 @@ class PartnerClientNotificationsTest extends TestCase
             'billing_cycle' => $currentPlan->billing_cycle,
             'currency' => $currentPlan->currency,
         ]);
+        $newPlan->domains()->attach($domain->id);
+        $this->actingAs($partner)->get(route('partner.subscriptions'))->assertInertia(fn (Assert $page) => $page
+            ->where('subscriptions.data.0.available_domains.0.uuid', $domain->uuid)
+            ->where('subscriptions.data.0.available_plans.0.uuid', $newPlan->uuid));
         $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'domain_uuid' => $otherDomain->uuid,
+            'plan_uuid' => $newPlan->uuid,
+        ])->assertSessionHasErrors('domain_uuid');
+        $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'domain_uuid' => $domain->uuid,
             'plan_uuid' => $newPlan->uuid,
         ])->assertRedirect(route('partner.invoices.show', Invoice::query()->latest('id')->value('uuid')))
             ->assertSessionHasNoErrors();
@@ -421,8 +442,10 @@ class PartnerClientNotificationsTest extends TestCase
             'billing_cycle' => $currentPlan->billing_cycle,
             'currency' => $currentPlan->currency,
         ]);
+        $downgradePlan->domains()->attach($domain->id);
         $invoiceCount = Invoice::query()->count();
         $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'domain_uuid' => $domain->uuid,
             'plan_uuid' => $downgradePlan->uuid,
         ])->assertRedirect()->assertSessionHas('success');
 
@@ -442,6 +465,12 @@ class PartnerClientNotificationsTest extends TestCase
             'setup_fee' => '1250.00',
             'trial_days' => 0,
         ]);
+        $domain = ProductDomain::query()->create([
+            'product_id' => $freePlan->product_id,
+            'name' => 'General',
+            'slug' => 'general',
+        ]);
+        $freePlan->domains()->attach($domain->id);
 
         $this->actingAs($partner)->post(route('partner.invoices.store'), [
             'customer_uuid' => $client->uuid,
@@ -484,8 +513,10 @@ class PartnerClientNotificationsTest extends TestCase
             'price' => '10000.00',
             'currency' => $freePlan->currency,
         ]);
+        $recurringPlan->domains()->attach($domain->id);
 
         $this->actingAs($partner)->post(route('partner.subscriptions.plan-change', $subscription->uuid), [
+            'domain_uuid' => $domain->uuid,
             'plan_uuid' => $recurringPlan->uuid,
         ])->assertSessionHasNoErrors();
 

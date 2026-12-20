@@ -456,6 +456,79 @@ final class CustomerPortalTest extends TestCase
             ->where('subscription_id', $subscription->id)->sum('amount'));
     }
 
+    public function test_flutterwave_payment_applies_a_pending_customer_plan_change(): void
+    {
+        config(['services.flutterwave.secret_key' => 'FLWSECK_TEST-safe', 'services.flutterwave.base_url' => 'https://api.flutterwave.com/v3']);
+        [$user, $customer] = $this->account('online-plan-change@example.com', 'KBT-CUS-000047');
+        $currentPlan = Plan::query()->where('slug', 'basic')->firstOrFail();
+        $upgradePlan = Plan::factory()->create([
+            'product_id' => $currentPlan->product_id,
+            'price' => number_format((float) $currentPlan->price + 10000, 2, '.', ''),
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => $currentPlan->billing_cycle,
+        ]);
+        $subscription = Subscription::factory()->create([
+            'customer_id' => $customer->id,
+            'product_id' => $currentPlan->product_id,
+            'plan_id' => $currentPlan->id,
+            'status' => 'active',
+            'starts_at' => now()->subDays(10),
+            'ends_at' => now()->addDays(20),
+            'price' => $currentPlan->price,
+            'currency' => $currentPlan->currency,
+            'billing_cycle' => $currentPlan->billing_cycle,
+            'created_by' => $user->id,
+        ]);
+        $this->actingAs($user)->put(route('portal.services.update', $subscription), [
+            'plan_uuid' => $upgradePlan->uuid,
+            'auto_renew' => true,
+        ])->assertRedirect();
+        $invoice = Invoice::query()->latest('id')->firstOrFail();
+        $order = SubscriptionPlanChangeOrder::query()->sole();
+
+        Http::fake([
+            'https://api.flutterwave.com/v3/payments' => Http::response([
+                'status' => 'success',
+                'data' => ['link' => 'https://checkout.flutterwave.test/plan-change'],
+            ]),
+        ]);
+        $this->post(route('portal.invoices.pay-online', $invoice))->assertRedirect('https://checkout.flutterwave.test/plan-change');
+        $reference = Payment::query()->where('provider', 'flutterwave')->value('transaction_reference');
+        Http::fake([
+            'https://api.flutterwave.com/v3/transactions/98766/verify' => Http::response([
+                'status' => 'success',
+                'data' => [
+                    'id' => 98766,
+                    'status' => 'successful',
+                    'amount' => $invoice->balance,
+                    'currency' => $invoice->currency,
+                    'tx_ref' => $reference,
+                    'payment_type' => 'card',
+                ],
+            ]),
+        ]);
+
+        $this->get(route('payments.flutterwave.callback', [
+            'status' => 'successful',
+            'tx_ref' => $reference,
+            'transaction_id' => '98766',
+        ]))->assertRedirect(route('portal.invoices.show', $invoice));
+
+        $this->assertSame($upgradePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('applied', $order->fresh()->status);
+        $this->assertSame('paid', $invoice->fresh()->status->value);
+
+        $order->update(['status' => 'pending', 'applied_at' => null]);
+        $subscription->update(['plan_id' => $currentPlan->id, 'price' => $currentPlan->price]);
+        $this->get(route('payments.flutterwave.callback', [
+            'status' => 'successful',
+            'tx_ref' => $reference,
+            'transaction_id' => '98766',
+        ]))->assertRedirect(route('portal.invoices.show', $invoice));
+        $this->assertSame($upgradePlan->id, $subscription->fresh()->plan_id);
+        $this->assertSame('applied', $order->fresh()->status);
+    }
+
     public function test_customer_can_buy_a_free_lifetime_plan_with_a_one_time_setup_invoice(): void
     {
         [$user, $customer] = $this->account('free-plan@example.com', 'KBT-CUS-000045');

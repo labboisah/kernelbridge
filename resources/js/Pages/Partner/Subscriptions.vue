@@ -8,8 +8,33 @@ defineProps({ subscriptions: Object, canDeleteSubscriptions: Boolean });
 const date = value => value ? new Date(value).toLocaleDateString() : 'Not set';
 const processing = ref(null);
 const activePlanChange = ref(null);
+const selectedDomains = ref({});
 const selectedPlans = ref({});
-const generateActivationCode = (subscription, codeType = 'installation') => {
+const codeTypeFor = subscription => subscription.product.licensing_mode === 'direct'
+    || (subscription.product.licensing_mode === 'hybrid' && !subscription.can_email_activation_key)
+    ? 'installation'
+    : 'activation';
+const canGenerateCode = subscription => codeTypeFor(subscription) === 'installation'
+    ? subscription.can_generate_activation_code
+    : subscription.can_email_activation_key;
+const activationActionLabel = subscription => {
+    const codeType = codeTypeFor(subscription);
+    if (processing.value === subscription.uuid) return codeType === 'activation' ? 'Sending activation code...' : 'Generating installation code...';
+    if (codeType === 'installation') {
+        return subscription.has_issued_activation_code
+            ? (subscription.customer.email ? 'Generate and email replacement code' : 'Generate replacement code')
+            : (subscription.customer.email ? 'Generate and email installation code' : 'Generate installation code');
+    }
+
+    if (subscription.customer.email) {
+        return subscription.product.licensing_mode === 'hybrid'
+            ? 'Generate and email activation code'
+            : (subscription.product.licensing_mode === 'platform_account' ? 'Email / re-email Platform link key' : 'Email / re-email activation key');
+    }
+
+    return subscription.product.licensing_mode === 'platform_account' ? 'Show Platform link key' : 'Show activation key';
+};
+const generateActivationCode = (subscription, codeType = codeTypeFor(subscription)) => {
     const delivery = subscription.customer.email ? ' and email it to the client' : '';
     const message = codeType === 'activation'
         ? `Send the product activation code${delivery}?`
@@ -31,11 +56,17 @@ const copy = async code => {
     }
 };
 const dateTime = value => value ? new Date(value).toLocaleString() : 'Not set';
+const plansForDomain = subscription => subscription.available_plans.filter(plan => plan.domain_uuid === selectedDomains.value[subscription.uuid]);
+const selectDomain = (subscription, domainUuid) => {
+    selectedDomains.value[subscription.uuid] = domainUuid;
+    selectedPlans.value[subscription.uuid] = '';
+};
 const changePlan = subscription => {
     const planUuid = selectedPlans.value[subscription.uuid];
-    if (!planUuid || !confirm('Continue with this plan change? Any required invoice will use available account credit first; some changes apply immediately.')) return;
+    const domainUuid = selectedDomains.value[subscription.uuid];
+    if (!domainUuid || !planUuid || !confirm('Continue with this plan change? Any required invoice will use available account credit first; some changes apply immediately.')) return;
     processing.value = subscription.uuid;
-    router.post(route('partner.subscriptions.plan-change', subscription.uuid), { plan_uuid: planUuid }, {
+    router.post(route('partner.subscriptions.plan-change', subscription.uuid), { domain_uuid: domainUuid, plan_uuid: planUuid }, {
         preserveScroll: true,
         onFinish: () => { processing.value = null; },
     });
@@ -138,12 +169,9 @@ const deleteSubscription = subscription => {
                     </ul>
                     <p v-else class="mt-2 text-sm text-slate-500">No platform accounts are linked.</p>
                 </section>
-                <p v-if="(subscription.can_generate_activation_code || subscription.can_email_activation_key) && !subscription.customer.email" class="mt-2 text-sm text-amber-700">No client email is on file; the credential will only be shown here.</p>
-                <button v-if="subscription.can_generate_activation_code" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
-                    {{ processing === subscription.uuid ? 'Generating code...' : (subscription.has_issued_activation_code ? (subscription.customer.email ? 'Generate and re-email code' : 'Generate replacement code') : (subscription.customer.email ? 'Generate and email code' : 'Generate installation code')) }}
-                </button>
-                <button v-if="subscription.can_email_activation_key" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription, 'activation')">
-                    {{ processing === subscription.uuid ? 'Sending key...' : (subscription.customer.email ? (subscription.product.licensing_mode === 'legacy' ? 'Email / re-email activation key' : 'Email / re-email Platform link key') : (subscription.product.licensing_mode === 'legacy' ? 'Show activation key' : 'Show Platform link key')) }}
+                <p v-if="canGenerateCode(subscription) && !subscription.customer.email" class="mt-2 text-sm text-amber-700">No client email is on file; the credential will only be shown here.</p>
+                <button v-if="canGenerateCode(subscription)" type="button" class="mt-4 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
+                    {{ activationActionLabel(subscription) }}
                 </button>
                 <section v-if="subscription.pending_plan_change" class="mt-4 rounded-lg bg-amber-50 p-4 text-sm">
                     <p>Pending plan change · invoice {{ subscription.pending_plan_change.invoice_number }} · balance {{ subscription.pending_plan_change.currency }} {{ subscription.pending_plan_change.balance }}</p>
@@ -155,13 +183,19 @@ const deleteSubscription = subscription => {
                 <div v-else-if="subscription.can_change_plan && subscription.available_plans.length" class="mt-4">
                     <button type="button" class="rounded-lg border border-cyan-700 px-4 py-2 text-sm font-bold text-cyan-800" @click="activePlanChange = activePlanChange === subscription.uuid ? null : subscription.uuid">Change plan</button>
                     <form v-if="activePlanChange === subscription.uuid" class="mt-3 flex flex-wrap items-end gap-3" @submit.prevent="changePlan(subscription)">
-                        <label class="min-w-56 flex-1 text-sm font-semibold">New plan
-                            <select v-model="selectedPlans[subscription.uuid]" class="mt-1 w-full rounded-lg border-slate-300">
-                                <option value="">Choose a plan</option>
-                                <option v-for="plan in subscription.available_plans" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} · {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}{{ Number(plan.setup_fee) > 0 ? ` + ${plan.currency} ${plan.setup_fee} setup` : '' }}</option>
+                        <label class="min-w-56 flex-1 text-sm font-semibold">Domain
+                            <select class="mt-1 w-full rounded-lg border-slate-300" :value="selectedDomains[subscription.uuid] || ''" @change="selectDomain(subscription, $event.target.value)">
+                                <option value="">Choose a domain</option>
+                                <option v-for="domain in subscription.available_domains" :key="domain.uuid" :value="domain.uuid">{{ domain.name }}</option>
                             </select>
                         </label>
-                        <button type="submit" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid || !selectedPlans[subscription.uuid]">
+                        <label class="min-w-56 flex-1 text-sm font-semibold">New plan
+                            <select v-model="selectedPlans[subscription.uuid]" class="mt-1 w-full rounded-lg border-slate-300" :disabled="!selectedDomains[subscription.uuid]">
+                                <option value="">Choose a plan</option>
+                                <option v-for="plan in plansForDomain(subscription)" :key="plan.uuid" :value="plan.uuid">{{ plan.name }} · {{ Number(plan.price) > 0 ? `${plan.currency} ${plan.price}` : 'Free' }} / {{ plan.billing_cycle === 'lifetime' ? 'Lifetime' : plan.billing_cycle }}{{ Number(plan.setup_fee) > 0 ? ` + ${plan.currency} ${plan.setup_fee} setup` : '' }}</option>
+                            </select>
+                        </label>
+                        <button type="submit" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid || !selectedDomains[subscription.uuid] || !selectedPlans[subscription.uuid]">
                             {{ processing === subscription.uuid ? 'Submitting...' : 'Change plan' }}
                         </button>
                     </form>

@@ -7,21 +7,34 @@ import { ref } from 'vue';
 defineProps({ codes: Object, subscriptions: Array });
 const date = value => value ? new Date(value).toLocaleString() : 'Not set';
 const processing = ref(null);
-const actionLabel = (subscription, codeType = 'installation') => {
-    if (processing.value === subscription.uuid) return codeType === 'activation' ? 'Sending code...' : 'Generating code...';
-    if (codeType === 'activation' && subscription.licensing_mode === 'legacy') {
+const codeTypeFor = subscription => subscription.licensing_mode === 'direct'
+    || (subscription.licensing_mode === 'hybrid' && !subscription.can_email_activation_key)
+    ? 'installation'
+    : 'activation';
+const canGenerateCode = subscription => codeTypeFor(subscription) === 'installation'
+    ? subscription.can_generate_activation_code
+    : subscription.can_email_activation_key;
+const actionLabel = subscription => {
+    const codeType = codeTypeFor(subscription);
+    if (processing.value === subscription.uuid) return codeType === 'activation' ? 'Sending activation code...' : 'Generating installation code...';
+    if (codeType === 'activation') {
+        if (subscription.licensing_mode === 'hybrid') {
+            return subscription.customer_has_email ? 'Generate and email activation code' : 'Show activation code';
+        }
+        if (subscription.licensing_mode === 'platform_account') {
+            return subscription.customer_has_email ? 'Email / re-email Platform link key' : 'Show Platform link key';
+        }
+
         return subscription.customer_has_email ? 'Email / re-email activation key' : 'Show activation key';
     }
-    if (codeType === 'activation') {
-        return subscription.customer_has_email ? 'Generate / re-email activation code' : 'Show activation code';
-    }
+
     if (subscription.has_issued_activation_code) {
-        return subscription.customer_has_email ? 'Generate and re-email code' : 'Generate replacement code';
+        return subscription.customer_has_email ? 'Generate and email replacement installation code' : 'Generate replacement installation code';
     }
 
-    return subscription.customer_has_email ? 'Generate and email code' : 'Generate installation code';
+    return subscription.customer_has_email ? 'Generate and email installation code' : 'Generate installation code';
 };
-const generateActivationCode = (subscription, codeType = 'installation') => {
+const generateActivationCode = (subscription, codeType = codeTypeFor(subscription)) => {
     const delivery = subscription.customer_has_email ? ' and email it to the client' : '';
     const message = codeType === 'activation'
         ? `Send the product activation code${delivery}?`
@@ -76,11 +89,8 @@ const copy = async code => {
                         <p v-if="!subscription.customer_has_email && (subscription.can_generate_activation_code || subscription.can_email_activation_key)" class="mt-1 text-sm text-amber-700">No client email is on file; the credential will only be shown here.</p>
                         <p v-else-if="subscription.unavailable_reason" class="mt-1 text-sm text-amber-700">{{ subscription.unavailable_reason }}</p>
                     </div>
-                    <button v-if="subscription.can_generate_activation_code" type="button" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
+                    <button v-if="canGenerateCode(subscription)" type="button" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription)">
                         {{ actionLabel(subscription) }}
-                    </button>
-                    <button v-if="subscription.can_email_activation_key" type="button" class="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" :disabled="processing === subscription.uuid" @click="generateActivationCode(subscription, 'activation')">
-                        {{ actionLabel(subscription, 'activation') }}
                     </button>
                 </article>
                 <p v-if="!subscriptions.length" class="rounded-xl bg-white p-5 text-slate-600">No active subscriptions were found for your clients.</p>
