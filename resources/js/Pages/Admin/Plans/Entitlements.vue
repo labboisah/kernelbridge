@@ -9,7 +9,46 @@ const props = defineProps({
     mapping: { type: Object, default: null },
 });
 
-const grants = useForm({ grants: JSON.parse(JSON.stringify(props.mapping?.grants ?? {})) });
+const catalogCapabilities = () => Object.fromEntries(
+    (props.catalog?.groups ?? []).flatMap(group =>
+        (group.modules ?? []).flatMap(module =>
+            (module.capabilities ?? []).map(capability => [capability.key, capability]),
+        ),
+    ),
+);
+
+const normalizedMappingGrants = () => {
+    const definitions = catalogCapabilities();
+    const normalized = {};
+
+    for (const [key, grant] of Object.entries(props.mapping?.grants ?? {})) {
+        const definition = definitions[key];
+        if (!definition || !grant?.type) continue;
+
+        if (definition.type === 'capability' && grant.type === 'capability') {
+            if (typeof grant.enabled === 'boolean') {
+                normalized[key] = { type: 'capability', enabled: grant.enabled };
+            }
+            continue;
+        }
+
+        if (definition.type === 'limit' && grant.type === 'limit') {
+            const state = grant.state === 'unlimited' ? 'unlimited' : 'finite';
+            normalized[key] = {
+                type: 'limit',
+                state,
+                unit: definition.unit,
+                scope: definition.scope,
+                ...(state === 'finite' ? { value: Number.isFinite(Number(grant.value)) ? Number(grant.value) : 0 } : {}),
+                ...(definition.period ? { period: definition.period } : {}),
+            };
+        }
+    }
+
+    return normalized;
+};
+
+const grants = useForm({ grants: normalizedMappingGrants() });
 const capabilityEnabled = (key) => grants.grants[key]?.type === 'capability' && grants.grants[key]?.enabled === true;
 const limitEnabled = (key) => grants.grants[key]?.type === 'limit';
 
